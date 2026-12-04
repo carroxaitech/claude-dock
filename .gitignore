@@ -1,0 +1,11 @@
+node_modules/
+packages/*/node_modules/
+packages/web/dist/
+test-results/
+.bun-cache/
+*.tsbuildinfo
+*.bun-build
+tmp/
+release/
+.env
+config.json

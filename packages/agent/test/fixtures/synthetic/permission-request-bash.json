@@ -1,0 +1,24 @@
+﻿{
+    "_synthetic":  true,
+    "transcript_path":  "C:\\fake\\transcript.jsonl",
+    "session_id":  "00000000-0000-4000-8000-000000000002",
+    "cwd":  "C:\\fake",
+    "permission_mode":  "bypassPermissions",
+    "permission_suggestions":  [
+                                   {
+                                       "destination":  "session",
+                                       "rules":  [
+                                                     {
+                                                         "toolName":  "Bash"
+                                                     }
+                                                 ],
+                                       "type":  "addRules",
+                                       "behavior":  "allow"
+                                   }
+                               ],
+    "tool_name":  "Bash",
+    "tool_input":  {
+                       "command":  "echo hi"
+                   },
+    "hook_event_name":  "PermissionRequest"
+}

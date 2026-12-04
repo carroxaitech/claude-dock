@@ -1,0 +1,371 @@
+/**
+ * 双轨自更新（v1.3.0）：
+ * - 核心引擎（claude-dock）与产品配件（如 yy-claude）分仓库独立检查、独立更新；
+ * - 直接请求公开 GitHub Release 固定直链 /releases/latest/download/latest.json，免登录、无 API 限流；
+ * - 强制校验 SHA-256；Windows 下将旧 exe 改名移入备份目录实现无痛热替换；
+ * - 严格保护用户配置（profiles/*.cfg、data/config.json、data/state/、launcher.config.ini、core/terminal/）永不覆盖。
+ */
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
+import { unzipSync } from "fflate";
+import { loadConfig } from "./config";
+import { ensureDaemon, stopDaemon } from "./daemon/daemon";
+import { APP_VERSION } from "./main-shared";
+import { loadProduct, type LoadedProduct } from "./product";
+
+export const DEFAULT_CORE_REPO = "carroxaitech/claude-dock";
+
+export interface ReleaseAssetInfo {
+  name: string;
+  url: string;
+  size?: number;
+  sha256: string;
+}
+
+export interface ReleaseManifest {
+  schema: 1;
+  kind: "core" | "product";
+  version: string;
+  tag?: string;
+  publishedAt?: string;
+  notes?: string;
+  coreRepo?: string;
+  assets: {
+    core?: ReleaseAssetInfo;
+    config?: ReleaseAssetInfo;
+    standard?: ReleaseAssetInfo;
+    wt?: ReleaseAssetInfo;
+  };
+}
+
+export interface TrackCheck {
+  repo: string;
+  current: string;
+  latest?: string;
+  hasUpdate: boolean;
+  notes?: string;
+  asset?: ReleaseAssetInfo;
+  error?: string;
+}
+
+export interface UpdateCheckResult {
+  core: TrackCheck;
+  product?: TrackCheck;
+}
+
+export interface UpdateDeps {
+  fetchFn?: typeof fetch;
+  timeoutMs?: number;
+  mirror?: string;
+  stopDaemonFn?: (home: string) => Promise<unknown>;
+  startDaemonFn?: (home: string) => Promise<unknown>;
+  onProgress?: (msg: string) => void;
+}
+
+/** 规范化版本号并比较：a > b 返回 1，a < b 返回 -1，相等返回 0 */
+export function compareVersions(a: string, b: string): number {
+  const parse = (v: string) => v.trim().replace(/^v/i, "").split("-")[0]!.split(".").map((n) => Number.parseInt(n, 10) || 0);
+  const pa = parse(a);
+  const pb = parse(b);
+  const len = Math.max(pa.length, pb.length, 3);
+  for (let i = 0; i < len; i++) {
+    const da = pa[i] ?? 0;
+    const db = pb[i] ?? 0;
+    if (da > db) return 1;
+    if (da < db) return -1;
+  }
+  return 0;
+}
+
+export function applyMirror(url: string, mirror?: string): string {
+  const m = (mirror ?? "").trim();
+  if (!m) return url;
+  const prefix = m.endsWith("/") ? m : `${m}/`;
+  return `${prefix}${url}`;
+}
+
+export function latestManifestUrl(repo: string, mirror?: string): string {
+  const clean = repo.trim().replace(/^https?:\/\/github\.com\//i, "").replace(/^\/+|\/+$/g, "");
+  return applyMirror(`https://github.com/${clean}/releases/latest/download/latest.json`, mirror);
+}
+
+function sha256Hex(bytes: Uint8Array): string {
+  return createHash("sha256").update(bytes).digest("hex");
+}
+
+/** 受保护的用户文件与目录：产品配置更新时绝对不覆盖 */
+export function isProtectedUserPath(relRaw: string): boolean {
+  const rel = relRaw.replace(/\\/g, "/").replace(/^\/+/, "");
+  const low = rel.toLowerCase();
+  if (!low || low.includes("..") || /^[a-z]:/i.test(low)) return true;
+  if (low === "launcher.config.ini") return true;
+  if (low === "data/config.json") return true;
+  if (low.startsWith("data/state/") || low === "data/state") return true;
+  if (low.startsWith("core/") || low === "core") return true;
+  if (low.startsWith("temp/") || low === "temp") return true;
+  if (low.startsWith("history/") || low === "history") return true;
+  if (low.startsWith("release/") || low === "release") return true;
+  if (low.startsWith("profiles/") && low.endsWith(".cfg")) return true;
+  return false;
+}
+
+async function fetchJsonWithTimeout(url: string, fetchFn: typeof fetch, timeoutMs: number): Promise<unknown> {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), timeoutMs);
+  try {
+    const r = await fetchFn(url, {
+      redirect: "follow",
+      headers: { "user-agent": `claudedock/${APP_VERSION}`, accept: "application/json" },
+      signal: ctl.signal,
+    });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    return await r.json();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchBytesWithTimeout(url: string, fetchFn: typeof fetch, timeoutMs: number): Promise<Uint8Array> {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), timeoutMs);
+  try {
+    const r = await fetchFn(url, {
+      redirect: "follow",
+      headers: { "user-agent": `claudedock/${APP_VERSION}` },
+      signal: ctl.signal,
+    });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    return new Uint8Array(await r.arrayBuffer());
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function parseManifest(raw: unknown): ReleaseManifest {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("manifest 不是有效对象");
+  const o = raw as Record<string, unknown>;
+  if (o.schema !== 1 || (o.kind !== "core" && o.kind !== "product") || typeof o.version !== "string" || !o.version.trim()) {
+    throw new Error("manifest 字段不合法");
+  }
+  const assets = (o.assets && typeof o.assets === "object" ? o.assets : {}) as ReleaseManifest["assets"];
+  return {
+    schema: 1,
+    kind: o.kind,
+    version: o.version.trim(),
+    ...(typeof o.tag === "string" ? { tag: o.tag } : {}),
+    ...(typeof o.publishedAt === "string" ? { publishedAt: o.publishedAt } : {}),
+    ...(typeof o.notes === "string" ? { notes: o.notes } : {}),
+    ...(typeof o.coreRepo === "string" ? { coreRepo: o.coreRepo } : {}),
+    assets,
+  };
+}
+
+export function resolveUpdateRepos(home: string): { lp: LoadedProduct | null; coreRepo: string; productRepo: string; productVersion: string; mirror: string } {
+  let lp: LoadedProduct | null = null;
+  try { lp = loadProduct(home); } catch { lp = null; }
+  let cfgMirror = "";
+  try { cfgMirror = loadConfig(home).updateMirror ?? ""; } catch { cfgMirror = ""; }
+  const u = lp?.product.update;
+  return {
+    lp,
+    coreRepo: u?.coreRepo?.trim() || DEFAULT_CORE_REPO,
+    productRepo: u?.productRepo?.trim() || "",
+    productVersion: lp?.product.version?.trim() || APP_VERSION,
+    mirror: cfgMirror.trim() || u?.mirror?.trim() || "",
+  };
+}
+
+/** 并发检查核心与（若在产品模式）产品配置的最新版本 */
+export async function checkForUpdates(home: string, deps: UpdateDeps = {}): Promise<UpdateCheckResult> {
+  const fetchFn = deps.fetchFn ?? fetch;
+  const timeoutMs = deps.timeoutMs ?? 8000;
+  const info = resolveUpdateRepos(home);
+  const mirror = deps.mirror !== undefined ? deps.mirror : info.mirror;
+
+  const checkOne = async (
+    repo: string,
+    current: string,
+    pickAsset: (m: ReleaseManifest) => ReleaseAssetInfo | undefined,
+  ): Promise<TrackCheck> => {
+    try {
+      const raw = await fetchJsonWithTimeout(latestManifestUrl(repo, mirror), fetchFn, timeoutMs);
+      const m = parseManifest(raw);
+      const asset = pickAsset(m);
+      const hasUpdate = compareVersions(m.version, current) > 0 && Boolean(asset?.url && asset?.sha256);
+      return {
+        repo,
+        current,
+        latest: m.version,
+        hasUpdate,
+        ...(m.notes ? { notes: m.notes } : {}),
+        ...(asset ? { asset } : {}),
+      };
+    } catch (e) {
+      return { repo, current, hasUpdate: false, error: String((e as Error).message ?? e).slice(0, 120) };
+    }
+  };
+
+  const corePromise = checkOne(info.coreRepo, APP_VERSION, (m) => m.assets.core ?? m.assets.standard);
+  const productPromise = info.productRepo
+    ? checkOne(info.productRepo, info.productVersion, (m) => m.assets.config)
+    : Promise.resolve(undefined);
+
+  const [core, product] = await Promise.all([corePromise, productPromise]);
+  return { core, ...(product ? { product } : {}) };
+}
+
+function buildCoreVersionFile(productId: string, version: string, files: Array<{ name: string; sha256: string }>): string {
+  return [`product ${productId}`, `core ${version}`, `built ${new Date().toISOString()}`, "", ...files.map((f) => `${f.sha256}  ${f.name}`), ""].join("\r\n");
+}
+
+/** 清理超过 24 小时且不再被占用的旧内核热替换备份 */
+export function cleanupOldCoreBackups(baseDir: string): void {
+  if (!existsSync(baseDir)) return;
+  const cutoff = Date.now() - 24 * 3600 * 1000;
+  let entries: string[] = [];
+  try { entries = readdirSync(baseDir); } catch { return; }
+  for (const name of entries) {
+    if (!name.startsWith("old-core-")) continue;
+    const full = join(baseDir, name);
+    try {
+      if (statSync(full).mtimeMs < cutoff) rmSync(full, { recursive: true, force: true });
+    } catch { /* 仍被旧会话窗口占用时静默跳过 */ }
+  }
+}
+
+/** 下载并热替换核心引擎（claudedock.exe / <product.exeName> + ConPTY），不触碰任何用户配置 */
+export async function applyCoreUpdate(
+  home: string,
+  targetVersion: string,
+  asset: ReleaseAssetInfo,
+  deps: UpdateDeps = {},
+): Promise<{ updatedFiles: string[]; backupDir: string }> {
+  const fetchFn = deps.fetchFn ?? fetch;
+  const info = resolveUpdateRepos(home);
+  const mirror = deps.mirror !== undefined ? deps.mirror : info.mirror;
+  const url = applyMirror(asset.url, mirror);
+
+  deps.onProgress?.(`正在下载核心 ${targetVersion}（${asset.name}）…`);
+  const zipBytes = await fetchBytesWithTimeout(url, fetchFn, deps.timeoutMs ?? 120_000);
+  const actualSha = sha256Hex(zipBytes);
+  if (actualSha.toLowerCase() !== asset.sha256.trim().toLowerCase()) {
+    throw new Error(`核心包 SHA-256 校验失败（期望 ${asset.sha256.slice(0, 12)}，实际 ${actualSha.slice(0, 12)}）`);
+  }
+
+  const entries = unzipSync(zipBytes);
+  const findEntry = (suffix: string): Uint8Array | null => {
+    const low = suffix.toLowerCase();
+    for (const [k, v] of Object.entries(entries)) {
+      if (k.endsWith("/")) continue;
+      const norm = k.replace(/\\/g, "/").toLowerCase();
+      if (norm === low || norm.endsWith(`/${low}`)) return v;
+    }
+    return null;
+  };
+
+  const exeName = info.lp?.product.exeName || "claudedock.exe";
+  const exeBytes = findEntry(exeName) ?? findEntry("claudedock.exe");
+  if (!exeBytes) throw new Error("核心更新包中缺少主程序可执行文件");
+  const conptyBytes = findEntry("conpty.dll");
+  const openConsoleBytes = findEntry("OpenConsole.exe");
+  const noticeBytes = findEntry("THIRD_PARTY_NOTICES.txt");
+
+  deps.onProgress?.("正在停止后台守护进程并热替换核心…");
+  await (deps.stopDaemonFn ?? stopDaemon)(home);
+
+  const coreDir = info.lp ? join(info.lp.root, "core") : home;
+  const backupBase = info.lp ? join(info.lp.root, "temp") : join(home, "state", "temp");
+  cleanupOldCoreBackups(backupBase);
+  const backupDir = join(backupBase, `old-core-${targetVersion}-${Date.now().toString(36)}`);
+  mkdirSync(coreDir, { recursive: true });
+  mkdirSync(backupDir, { recursive: true });
+
+  const toSwap: Array<{ name: string; data: Uint8Array }> = [{ name: exeName, data: exeBytes }];
+  if (conptyBytes) toSwap.push({ name: "conpty.dll", data: conptyBytes });
+  if (openConsoleBytes) toSwap.push({ name: "OpenConsole.exe", data: openConsoleBytes });
+  if (noticeBytes) toSwap.push({ name: "THIRD_PARTY_NOTICES.txt", data: noticeBytes });
+
+  // Windows 下允许把正在运行的 exe / dll 重命名移到备份目录，避免破坏已打开的会话窗口
+  for (const item of toSwap) {
+    const target = join(coreDir, item.name);
+    if (existsSync(target)) {
+      renameSync(target, join(backupDir, item.name));
+    }
+  }
+  const updatedFiles: string[] = [];
+  const versionHashes: Array<{ name: string; sha256: string }> = [];
+  for (const item of toSwap) {
+    writeFileSync(join(coreDir, item.name), item.data);
+    updatedFiles.push(item.name);
+    versionHashes.push({ name: item.name, sha256: sha256Hex(item.data) });
+  }
+  if (info.lp) {
+    writeFileSync(join(coreDir, "CORE_VERSION.txt"), buildCoreVersionFile(info.lp.product.id, targetVersion, versionHashes), "utf8");
+    updatedFiles.push("CORE_VERSION.txt");
+  }
+
+  deps.onProgress?.("正在启动新版后台守护进程…");
+  try { await (deps.startDaemonFn ?? ensureDaemon)(home); } catch { /* 启动失败不影响文件落盘 */ }
+  return { updatedFiles, backupDir };
+}
+
+/** 下载并更新产品配置层（模板、product.json、文档、*.example），严格跳过所有用户实际配置文件 */
+export async function applyProductUpdate(
+  home: string,
+  targetVersion: string,
+  asset: ReleaseAssetInfo,
+  deps: UpdateDeps = {},
+): Promise<{ updatedFiles: string[]; skippedProtected: string[] }> {
+  const info = resolveUpdateRepos(home);
+  if (!info.lp) throw new Error("当前不是产品模式，无法更新产品配置包");
+  const fetchFn = deps.fetchFn ?? fetch;
+  const mirror = deps.mirror !== undefined ? deps.mirror : info.mirror;
+  const url = applyMirror(asset.url, mirror);
+
+  deps.onProgress?.(`正在下载产品配置 ${targetVersion}（${asset.name}）…`);
+  const zipBytes = await fetchBytesWithTimeout(url, fetchFn, deps.timeoutMs ?? 60_000);
+  const actualSha = sha256Hex(zipBytes);
+  if (actualSha.toLowerCase() !== asset.sha256.trim().toLowerCase()) {
+    throw new Error(`产品包 SHA-256 校验失败（期望 ${asset.sha256.slice(0, 12)}，实际 ${actualSha.slice(0, 12)}）`);
+  }
+
+  const entries = unzipSync(zipBytes);
+  const rootReal = resolve(info.lp.root);
+  const updatedFiles: string[] = [];
+  const skippedProtected: string[] = [];
+
+  for (const [rawName, data] of Object.entries(entries)) {
+    if (rawName.endsWith("/")) continue;
+    const rel = rawName.replace(/\\/g, "/").replace(/^\/+/, "");
+    if (isProtectedUserPath(rel)) {
+      skippedProtected.push(rel);
+      continue;
+    }
+    const dest = resolve(rootReal, ...rel.split("/"));
+    if (!dest.toLowerCase().startsWith(rootReal.toLowerCase())) {
+      skippedProtected.push(rel);
+      continue;
+    }
+    mkdirSync(dirname(dest), { recursive: true });
+    writeFileSync(dest, data);
+    updatedFiles.push(rel);
+  }
+  return { updatedFiles, skippedProtected };
+}
+
+/** 格式化顶部状态栏的一行更新提示（无更新返回空字符串） */
+export function formatUpdateBanner(res: UpdateCheckResult | null): string {
+  if (!res) return "";
+  const parts: string[] = [];
+  if (res.core.hasUpdate && res.core.latest) parts.push(`核心 ${res.core.latest}`);
+  if (res.product?.hasUpdate && res.product.latest) parts.push(`配置 ${res.product.latest}`);
+  if (parts.length === 0) return "";
+  return `发现新版本（${parts.join(" / ")}），按 [u] 更新`;
+}
+
+export function shortAssetLabel(asset?: ReleaseAssetInfo): string {
+  if (!asset) return "";
+  const mb = typeof asset.size === "number" && asset.size > 0 ? ` · ${(asset.size / 1048576).toFixed(1)} MB` : "";
+  return `${basename(asset.name)}${mb}`;
+}

@@ -1,0 +1,15 @@
+[Unit]
+Description=Claude Dock Hub
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/claude-dock
+ExecStart=/opt/claude-dock/claudedock-hub
+EnvironmentFile=/opt/claude-dock/hub.env
+Restart=always
+RestartSec=3
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

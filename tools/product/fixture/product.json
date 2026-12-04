@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "id": "fixture-agent",
+  "name": "fixture-agent-launcher",
+  "exeName": "fixture-agent.exe",
+  "windowTitle": "fixture-claude",
+  "hubUrl": "wss://hub.example.test/agent",
+  "profile": { "dir": "profiles", "template": "templates/claudecode.tpl.json", "defaultModel": "yy-claude", "clearProxyEnv": true, "keyLabel": "New-API 的 Key" },
+  "workDirs": { "ini": "launcher.config.ini", "defaultEntryLabel": "Agent 默认（不指定路径）" },
+  "launcher": { "closeAfterOpen": true }
+}

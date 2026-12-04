@@ -1,0 +1,64 @@
+# Claude Dock
+
+把本机运行的 Claude Code 会话安全延伸到手机浏览器、飞书和 Telegram。可作为独立工具使用，也可作为核心组件接入自定义产品外壳（参考配套成品 [yy-claude](https://github.com/carroxaitech/yy-claude)）。
+
+- **端到端加密**：手机浏览器与本机之间全程 AES-256-GCM 加密，自托管 Hub 仅转发密文，密钥只保留在配对链接片段中。
+- **双端并行**：电脑终端与手机端同时可见可操作，权限确认、提问卡片与计划审批谁先答谁生效，另一端即时同步。
+- **双向文件与主动发文件**：手机网页支持 50 MiB 分片收发、多文件 ZIP 打包、在线 Markdown/代码/图片预览；会话内置 `send_file` MCP 工具，在聊天中直接让 Claude 找文件并按提问来源回发。
+- **飞书 / Telegram 通道与静默降噪**：通过本机长连接/长轮询直连，不经中转 Hub；电脑或网页工作期间自动静默，切入飞书聊天窗自动补齐错过的最近 3 轮对话，Telegram 静音落盘最终回复。
+- **核心与产品分离**：通过一份 `product.json` 即可封装成独立产品，核心引擎与产品配置支持分仓库独立热更新，不覆盖本地配置。
+
+## 架构
+
+```text
+手机浏览器 (PWA) ── E2EE WebSocket ──► Hub (自托管 Linux 节点) ──► 本机 Daemon ──► Claude Code (ConPTY)
+飞书 / Telegram   ──────── 本机直连（长连接 / 长轮询）──────────► 本机 Daemon
+```
+
+仓库目录：
+
+- `packages/shared`：通信协议与端到端加解密
+- `packages/hub`：轻量自托管中转服务（托管 Web 静态资源 + WebSocket 转发）
+- `packages/agent`：Windows 本机守护进程、ConPTY 会话宿主、文件服务、聊天通道与双轨自更新
+- `packages/web`：手机端 PWA（React + Vite）
+- `deploy/`：systemd 与 Nginx 部署模板
+- `tools/`：打包、验包与产品发布工具
+
+## 快速使用（客户端）
+
+从 [Releases](https://github.com/carroxaitech/claude-dock/releases/latest) 免登录下载（Windows x64）：
+
+- `claudedock-v*-win-x64.zip`：标准版（需本机已装 Windows Terminal 或 PowerShell）
+- `claudedock-v*-win-x64-wt.zip`：自带 Windows Terminal Preview 便携版
+
+1. 解压后，将 `config.json.example` 复制为 `config.json`（首次运行 `start.bat` 也会自动复制）。
+2. 填入你的自托管 Hub 地址与设备令牌（详见 [docs/CONFIG.md](docs/CONFIG.md)）。
+3. 双击 `start.bat` 启动菜单，扫码即可在手机浏览器配对；按 `m` 配置飞书/Telegram，按 `u` 检查并更新到最新 Release。
+
+## 自托管 Hub 部署
+
+服务端部署见 [docs/DEPLOY_HUB.md](docs/DEPLOY_HUB.md)。
+
+## 基于核心开发自定义产品
+
+想把 Claude Dock 作为底层核心，封装成自带模型配置、启动菜单和独立更新通道的产品（如 `yy-claude`），见 [docs/PRODUCT_GUIDE.md](docs/PRODUCT_GUIDE.md)。
+
+## 本地开发与构建
+
+环境要求：Windows 10/11、Bun 1.4+。
+
+```powershell
+bun install
+bun run verify
+bun run build:web
+```
+
+构建公开 Release 资产：
+
+```powershell
+bun tools/package/build-github-release.ts --repo carroxaitech/claude-dock
+```
+
+## License
+
+[MIT](LICENSE)

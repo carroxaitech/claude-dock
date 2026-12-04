@@ -1,0 +1,10 @@
+﻿{
+    "_synthetic":  true,
+    "transcript_path":  "C:\\fake\\transcript.jsonl",
+    "session_id":  "00000000-0000-4000-8000-000000000002",
+    "cwd":  "C:\\fake",
+    "permission_mode":  "bypassPermissions",
+    "agent_type":  "general-purpose",
+    "agent_id":  "agent-1",
+    "hook_event_name":  "SubagentStart"
+}

@@ -1,0 +1,9 @@
+{
+  "session_id": "424ece4c-91f5-46c9-b3df-aa8631081c7e",
+  "transcript_path": "C:\\Users\\USER\\.claude\\projects\\D--Blank-20261121-claude-dock-tmp-probes-ws-p-hook\\424ece4c-91f5-46c9-b3df-aa8631081c7e.jsonl",
+  "cwd": "D:\\Blank\\20261121_claude_dock\\tmp\\probes\\ws-p-hook",
+  "scratchpad_dir": "C:\\Users\\USER\\AppData\\Local\\Temp\\claude\\803d045a0a0ebd1c\\424ece4c-91f5-46c9-b3df-aa8631081c7e\\scratchpad",
+  "hook_event_name": "SessionStart",
+  "source": "startup",
+  "model": "claude-haiku-5-5"
+}

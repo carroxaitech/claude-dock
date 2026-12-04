@@ -1,0 +1,17 @@
+{
+  "session_id": "23434892-4b3d-4251-b1c3-ee49939ade52",
+  "transcript_path": "C:\\Users\\USER\\.claude\\projects\\D--Blank-20261121-claude-dock-tmp-probes-ws-p-plan\\23434892-4b3d-4251-b1c3-ee49939ade52.jsonl",
+  "cwd": "D:\\Blank\\20261121_claude_dock\\tmp\\probes\\ws-p-plan",
+  "scratchpad_dir": "C:\\Users\\USER\\AppData\\Local\\Temp\\claude\\07e1b090a3836baa\\23434892-4b3d-4251-b1c3-ee49939ade52\\scratchpad",
+  "prompt_id": "0f3e81e4-ab66-4600-91fc-4f7089ebea18",
+  "permission_mode": "plan",
+  "effort": {
+    "level": "medium"
+  },
+  "hook_event_name": "PermissionRequest",
+  "tool_name": "ExitPlanMode",
+  "tool_input": {
+    "plan": "# Plan: create cd-plan.txt\n\n## Context\nThe user wants a file named `cd-plan.txt` containing the text `hi` in the working directory (`D:\\Blank\\20261121_claude_dock\\tmp\\probes\\ws-p-plan`).\n\n## Steps\n1. After plan approval, use Write to create `D:\\Blank\\20261121_claude_dock\\tmp\\probes\\ws-p-plan\\cd-plan.txt` with the content `hi`.\n\n## Verification\nRead the file and confirm it contains `hi`.\n",
+    "planFilePath": "C:\\Users\\USER\\.claude\\plans\\make-a-short-plan-jolly-music.md"
+  }
+}

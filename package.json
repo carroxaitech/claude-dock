@@ -1,0 +1,31 @@
+{
+  "name": "claudedock",
+  "version": "1.3.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "typecheck": "bun run --filter '*' typecheck && bunx tsc --noEmit -p tools/tsconfig.json",
+    "test": "bun test packages tools",
+    "verify": "bun run typecheck && bun run test",
+    "build:web": "bun run --filter @claudedock/web build",
+    "test:e2e": "bun run build:web && playwright test -c tools/e2e/playwright.config.ts",
+    "package:agent": "bun tools/package/build-agent.ts",
+    "package:hub": "bun tools/package/build-hub.ts",
+    "package:verify": "bun tools/package/verify-package.ts",
+    "product:sync": "bun tools/product/sync.ts",
+    "product:release": "bun tools/product/release.ts",
+    "product:verify": "bun tools/product/verify.ts"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.1",
+    "@types/bun": "latest",
+    "@types/pngjs": "^6.0.5",
+    "@xterm/headless": "^6.0.0",
+    "fflate": "^0.8.3",
+    "pngjs": "^7.0.0",
+    "typescript": "latest"
+  }
+}

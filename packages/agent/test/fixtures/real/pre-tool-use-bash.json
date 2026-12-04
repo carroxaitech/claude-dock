@@ -1,0 +1,18 @@
+{
+  "session_id": "62c3f47d-a7ff-4c4f-b60a-7e366dda9b88",
+  "transcript_path": "C:\\Users\\USER\\.claude\\projects\\D--Blank-20261121-claude-dock-tmp-probes-ws-p-dialog\\62c3f47d-a7ff-4c4f-b60a-7e366dda9b88.jsonl",
+  "cwd": "D:\\Blank\\20261121_claude_dock\\tmp\\probes\\ws-p-dialog",
+  "scratchpad_dir": "C:\\Users\\USER\\AppData\\Local\\Temp\\claude\\2ffb9be14aad2097\\62c3f47d-a7ff-4c4f-b60a-7e366dda9b88\\scratchpad",
+  "prompt_id": "43f5db07-a14e-4a1c-9aa8-09af9de6d0fa",
+  "permission_mode": "bypassPermissions",
+  "effort": {
+    "level": "medium"
+  },
+  "hook_event_name": "PreToolUse",
+  "tool_name": "Bash",
+  "tool_input": {
+    "command": "echo cd-bypass",
+    "description": "Echo cd-bypass string"
+  },
+  "tool_use_id": "toolu_01Je9pNh4d4cgm44yksL8Cmb"
+}

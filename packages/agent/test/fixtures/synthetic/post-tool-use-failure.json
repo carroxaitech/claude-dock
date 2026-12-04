@@ -1,0 +1,15 @@
+﻿{
+    "_synthetic":  true,
+    "transcript_path":  "C:\\fake\\transcript.jsonl",
+    "session_id":  "00000000-0000-4000-8000-000000000002",
+    "cwd":  "C:\\fake",
+    "permission_mode":  "bypassPermissions",
+    "tool_input":  {
+                       "command":  "x"
+                   },
+    "error":  "interrupted",
+    "tool_use_id":  "toolu_fake1",
+    "is_interrupt":  true,
+    "tool_name":  "Bash",
+    "hook_event_name":  "PostToolUseFailure"
+}

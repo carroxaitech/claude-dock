@@ -1,0 +1,29 @@
+﻿{
+    "_synthetic":  true,
+    "transcript_path":  "C:\\fake\\transcript.jsonl",
+    "session_id":  "00000000-0000-4000-8000-000000000002",
+    "cwd":  "C:\\fake",
+    "permission_mode":  "bypassPermissions",
+    "tool_name":  "AskUserQuestion",
+    "tool_input":  {
+                       "questions":  [
+                                         {
+                                             "header":  "Color",
+                                             "question":  "Pick a color",
+                                             "multiSelect":  false,
+                                             "options":  [
+                                                             {
+                                                                 "description":  "Choose red",
+                                                                 "label":  "Red"
+                                                             },
+                                                             {
+                                                                 "description":  "Choose blue",
+                                                                 "label":  "Blue"
+                                                             }
+                                                         ]
+                                         }
+                                     ]
+                   },
+    "hook_event_name":  "PreToolUse",
+    "tool_use_id":  "toolu_fakeask"
+}

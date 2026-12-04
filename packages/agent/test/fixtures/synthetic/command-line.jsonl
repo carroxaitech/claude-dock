@@ -1,0 +1,1 @@
+{"_synthetic": true, "type": "user", "message": {"role": "user", "content": "<command-name>/cost</command-name>\n<command-args></command-args>\n<local-command-stdout>Cost: $0.00</local-command-stdout>"}, "uuid": "00000000-0000-4000-8000-000000000001", "sessionId": "00000000-0000-4000-8000-000000000002"}
