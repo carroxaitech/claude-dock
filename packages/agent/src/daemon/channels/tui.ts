@@ -74,6 +74,64 @@ export function extractExitSummary(baselineRaw: string, currentRaw: string, open
   return fresh.join("\n");
 }
 
+function isMeaningfulLine(line: string): boolean {
+  return line !== "" && !PURE_RULE_RE.test(line);
+}
+
+/**
+ * 滚动感知的基线前缀裁剪（通用算法，不依赖任何命令名）：
+ * - 未滚屏时裁掉顶部完全未变的旧历史；
+ * - 底部弹出内嵌面板导致视口整体上滚时，在基线中定位顶部残余历史的连续重合段并一并裁掉；
+ * - 全屏替换式 TUI 无连续历史重合，返回 0 完整保留。
+ */
+function findBaselinePrefixEnd(baseLines: string[], curLines: string[]): number {
+  if (baseLines.length === 0 || curLines.length === 0) return 0;
+  let bestEnd = 0;
+  let bestScore = 0;
+  const maxCurStart = Math.min(3, curLines.length - 1);
+
+  for (let curStart = 0; curStart <= maxCurStart; curStart++) {
+    const first = curLines[curStart]!;
+    if (!isMeaningfulLine(first)) continue;
+    for (let shift = 0; shift < baseLines.length; shift++) {
+      if (baseLines[shift] !== first) continue;
+      let len = 0;
+      let meaningful = 0;
+      while (
+        shift + len < baseLines.length
+        && curStart + len < curLines.length
+        && baseLines[shift + len] === curLines[curStart + len]
+      ) {
+        if (isMeaningfulLine(curLines[curStart + len]!)) meaningful++;
+        len++;
+      }
+      const end = curStart + len;
+      const minNeeded = curStart === 0 && shift === 0 ? 1 : 2;
+      if (meaningful >= minNeeded && end < curLines.length && (meaningful > bestScore || (meaningful === bestScore && end > bestEnd))) {
+        bestScore = meaningful;
+        bestEnd = end;
+      }
+    }
+  }
+  return bestEnd;
+}
+
+/**
+ * 定位当前活跃的选中指示行：
+ * - 优先匹配由终端反色/背景高亮合成的 ▸（不会与历史对话提示符 ❯ 混淆）；
+ * - 否则取最后一个 ❯ / ▶：全屏列表通常只有一个指示符（首尾相同），
+ *   带历史对话的界面中活跃面板一定在底部，避免误命中顶部的历史提问 ❯。
+ */
+function findActivePointerIndex(lines: string[]): number {
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (/^\s*▸/.test(lines[i]!)) return i;
+  }
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (POINTER_LINE_RE.test(lines[i]!)) return i;
+  }
+  return -1;
+}
+
 /** 将终端可见纯文本格式化为适合 TG / 飞书展示的紧凑片段（自动保留当前选中行与标题，绝不盲目截掉顶部） */
 export function formatScreenSnapshot(
   raw: string,
@@ -83,15 +141,13 @@ export function formatScreenSnapshot(
   const maxChars = opts.maxChars ?? 2600;
   let lines = normalizeScreenLines(raw).map(compactDecorations);
 
-  // 若给了基线：裁掉顶部完全未变的旧历史/Logo，让弹出的 TUI 面板置顶直出
+  // 若给了基线：裁掉顶部未变或因底部弹窗而上滚的旧历史，让弹出的 TUI 面板置顶直出
   let trimmedPrefix = false;
   if (opts.baseline !== undefined) {
     const baseLines = normalizeScreenLines(opts.baseline).map(compactDecorations);
-    let firstDiff = 0;
-    const minLen = Math.min(baseLines.length, lines.length);
-    while (firstDiff < minLen && baseLines[firstDiff] === lines[firstDiff]) firstDiff++;
-    if (firstDiff > 0 && firstDiff < lines.length) {
-      lines = lines.slice(firstDiff);
+    const prefixEnd = findBaselinePrefixEnd(baseLines, lines);
+    if (prefixEnd > 0 && prefixEnd < lines.length) {
+      lines = lines.slice(prefixEnd);
       trimmedPrefix = true;
     }
   }
@@ -119,9 +175,9 @@ export function formatScreenSnapshot(
   while (lines.length > 0 && (lines[lines.length - 1] === "" || PURE_RULE_RE.test(lines[lines.length - 1]!))) lines.pop();
 
   if (lines.length > maxLines) {
-    const ptrIdx = lines.findIndex((l) => POINTER_LINE_RE.test(l));
+    const ptrIdx = findActivePointerIndex(lines);
     if (ptrIdx >= 0) {
-      // 以当前选中指示行（❯ / ▸ / ▶）为中心窗口，优先保住顶部标题和当前项
+      // 以当前活跃选中行（▸ / 最后一个 ❯ / ▶）为锚点窗口，优先保住面板标题与当前项
       const start = Math.max(0, Math.min(ptrIdx - 6, lines.length - maxLines));
       lines = lines.slice(start, start + maxLines);
     } else if (!trimmedPrefix) {
@@ -136,8 +192,8 @@ export function formatScreenSnapshot(
   let out = lines.join("\n");
   if (!out) return "(终端屏幕为空)";
   if (out.length > maxChars) {
-    // 字符超限时同样尽量保住开头与选中区域
-    const ptrIdx = lines.findIndex((l) => POINTER_LINE_RE.test(l));
+    // 字符超限时同样以活跃指示行为准，避免误把顶部历史提问当成面板起点
+    const ptrIdx = findActivePointerIndex(lines);
     if (ptrIdx >= 0 && ptrIdx < lines.length / 2) {
       out = `${out.slice(0, maxChars - 2)}\n…`;
     } else {

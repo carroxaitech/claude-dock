@@ -155,6 +155,50 @@ describe("tui 屏幕清洗与渲染辅助", () => {
     sm.dispose();
   });
 
+  test("长对话满屏后底部弹出内嵌面板导致视口上滚：自动裁掉上滚旧历史，且无基线时也不误把顶部历史 ❯ 当光标", () => {
+    // 构造 6 轮带 ❯ 的多轮对话历史（超过 45 行）
+    const historyTurns: string[] = [];
+    for (let i = 1; i <= 6; i++) {
+      historyTurns.push(`❯ 第 ${i} 轮提问`);
+      historyTurns.push(`● 第 ${i} 轮回答第 1 行`);
+      historyTurns.push(`  第 ${i} 轮回答第 2 行`);
+      historyTurns.push(`  第 ${i} 轮回答第 3 行`);
+      historyTurns.push(`  第 ${i} 轮回答第 4 行`);
+      historyTurns.push(`  第 ${i} 轮回答第 5 行`);
+      historyTurns.push(`✽ Baked for ${i}s · done 8:1${i} AM`);
+      historyTurns.push("");
+    }
+    const baseline = [...historyTurns, "─".repeat(60), "❯ ", "─".repeat(60)].join("\n");
+
+    const picker = [
+      "❯ /model",
+      "─".repeat(60),
+      "Select model",
+      "  1. Default (recommended)",
+      "❯ 2. yy-claude ✔",
+      "  3. yy-claude-fast",
+      "  4. yy-claude-pro",
+      "Enter to set as default · Esc to cancel",
+    ];
+    // 模拟满屏后底部弹出面板，视口整体上滚 16 行（第 0 行不再等于 baseline 第 0 行）
+    const scrolledOpened = [...historyTurns.slice(16), ...picker].join("\n");
+
+    // 1) 有基线：滚动感知 diff 应直接裁掉前面上滚的旧历史，直接露出底部面板
+    const withBase = formatScreenSnapshot(scrolledOpened, { baseline });
+    expect(withBase).not.toContain("第 3 轮提问");
+    expect(withBase).not.toContain("第 6 轮提问");
+    expect(withBase).toContain("Select model");
+    expect(withBase).toContain("❯ 2. yy-claude ✔");
+    expect(withBase).toContain("Enter to set as default · Esc to cancel");
+
+    // 2) 无基线（如手动 /screen，且总行数 > maxLines）：应锚定底部活跃的 ❯，绝不误把顶部历史提问当成弹窗光标而切掉底部列表
+    const fullScreenWithHistory = [...historyTurns, ...picker].join("\n");
+    const manualOut = formatScreenSnapshot(fullScreenWithHistory, { maxLines: 25 });
+    expect(manualOut).toContain("Select model");
+    expect(manualOut).toContain("❯ 2. yy-claude ✔");
+    expect(manualOut).toContain("Enter to set as default · Esc to cancel");
+  });
+
   test("判断退出弹窗与提取结果提示行", () => {
     const base = "Welcome\n❯ ";
     const opened = "Welcome\nSelect model\n❯ 1. yy-claude\n  2. yy-claude-pro\nEnter to confirm";
