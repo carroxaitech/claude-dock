@@ -34,7 +34,7 @@
 | `allowAnyDir` | 是否放开浏览本机任意目录（默认 `false`，敏感密钥路径始终硬拦截） |
 | `launcher` | 终端拉起方式：`auto` / `wt` / `pwsh` / `powershell` |
 | `e2e` | 是否启用浏览器与本机端到端加密（默认 `true`） |
-| `updateMirror` | 可选 GitHub 下载镜像前缀（如 `https://mirror.example.com/`），留空直连 GitHub |
+| `updateMirror` | 可选 GitHub 下载镜像前缀（如 `https://mirror.example.com/`）；留空时，已配置有效 Hub 会自动优先经 Hub `/updates/` 鉴权中转拉取，否则直连 GitHub 并自动识别 Windows 系统代理 |
 
 ## 聊天通道（可选）
 
