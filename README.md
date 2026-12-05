@@ -8,6 +8,28 @@
 - **飞书 / Telegram 通道与原生命令交互**：本机长连接/长轮询直连，不经中转 Hub；电脑或网页工作期间自动静默，切入飞书自动补齐近 3 轮对话，Telegram 静音落盘最终回复并自动注册原生命令菜单。发送任意 Claude Code `/` 命令（如 `/model`、`/usage`、`/resume` 等）弹出终端界面时自动转为 2×4 按键卡片原地操控，或发 `/screen` 随时查看终端。
 - **核心与产品分离**：通过一份 `product.json` 即可封装成独立产品，核心引擎与产品配置分仓库独立热更新，更新后当前启动窗口原地刷新进入新版且绝不覆盖本地配置；接入自托管 Hub 时自动经 Hub 鉴权中转拉取更新，未配 Hub 时自动识别 Windows 系统代理，并支持在 Release 清单中标记重要更新（`--required` / `--min-version`）自动升级。
 
+## 多端同步效果
+
+同一个 Claude Code 会话，在电脑终端、手机浏览器、Telegram 与飞书四端实时同步，任意一端作答即刻生效：
+
+<p align="center">
+  <strong>电脑终端（CLI）</strong><br /><br />
+  <img src="docs/screenshots/cli.png" alt="电脑终端（CLI）" width="640" />
+</p>
+
+<table align="center">
+  <tr>
+    <th align="center">手机浏览器（PWA）</th>
+    <th align="center">Telegram</th>
+    <th align="center">飞书</th>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/screenshots/mobile-web.jpg" alt="手机浏览器（PWA）" width="250" /></td>
+    <td align="center"><img src="docs/screenshots/telegram.jpg" alt="Telegram" width="250" /></td>
+    <td align="center"><img src="docs/screenshots/feishu.jpg" alt="飞书" width="250" /></td>
+  </tr>
+</table>
+
 ## 架构
 
 ```text
