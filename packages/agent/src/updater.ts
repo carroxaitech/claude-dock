@@ -58,6 +58,7 @@ export interface UpdateDeps {
   fetchFn?: typeof fetch;
   timeoutMs?: number;
   mirror?: string;
+  proxy?: string;
   stopDaemonFn?: (home: string) => Promise<unknown>;
   startDaemonFn?: (home: string) => Promise<unknown>;
   onProgress?: (msg: string) => void;
@@ -110,36 +111,119 @@ export function isProtectedUserPath(relRaw: string): boolean {
   return false;
 }
 
-async function fetchJsonWithTimeout(url: string, fetchFn: typeof fetch, timeoutMs: number): Promise<unknown> {
-  const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), timeoutMs);
+/** 解析 Windows 注册表 Internet Settings 的 ProxyServer 字符串，返回可供 fetch 使用的代理 URL */
+export function parseWindowsProxyServer(raw: string): string | undefined {
+  const s = raw.trim();
+  if (!s) return undefined;
+  let picked = s;
+  if (s.includes("=")) {
+    const map = new Map<string, string>();
+    for (const part of s.split(";")) {
+      const idx = part.indexOf("=");
+      if (idx > 0) map.set(part.slice(0, idx).trim().toLowerCase(), part.slice(idx + 1).trim());
+    }
+    picked = map.get("https") || map.get("http") || map.get("socks") || "";
+    if (!picked) return undefined;
+  }
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(picked)) return picked;
+  return `http://${picked}`;
+}
+
+/** 解析更新请求应使用的代理：优先环境变量，其次 Windows 系统代理（WinINET 注册表） */
+export function resolveUpdateProxy(): { url?: string; fromWinReg: boolean } {
+  const envProxy = (
+    process.env.HTTPS_PROXY || process.env.https_proxy ||
+    process.env.HTTP_PROXY || process.env.http_proxy ||
+    process.env.ALL_PROXY || process.env.all_proxy || ""
+  ).trim();
+  if (envProxy) return { url: envProxy, fromWinReg: false };
+  if (process.platform !== "win32") return { fromWinReg: false };
   try {
-    const r = await fetchFn(url, {
-      redirect: "follow",
-      headers: { "user-agent": `claudedock/${APP_VERSION}`, accept: "application/json" },
-      signal: ctl.signal,
-    });
-    if (!r.ok) throw new Error(`HTTP ${r.status}`);
-    return await r.json();
-  } finally {
-    clearTimeout(timer);
+    const r = Bun.spawnSync(
+      ["reg", "query", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings"],
+      { stdout: "pipe", stderr: "ignore", windowsHide: true },
+    );
+    if (r.exitCode !== 0) return { fromWinReg: false };
+    const out = new TextDecoder().decode(r.stdout);
+    const enabled = /ProxyEnable\s+REG_DWORD\s+0x([0-9a-f]+)/i.exec(out);
+    if (!enabled || Number.parseInt(enabled[1]!, 16) === 0) return { fromWinReg: false };
+    const server = /ProxyServer\s+REG_SZ\s+(.+)/i.exec(out);
+    const parsed = server ? parseWindowsProxyServer(server[1]!) : undefined;
+    return parsed ? { url: parsed, fromWinReg: true } : { fromWinReg: false };
+  } catch {
+    return { fromWinReg: false };
   }
 }
 
-async function fetchBytesWithTimeout(url: string, fetchFn: typeof fetch, timeoutMs: number): Promise<Uint8Array> {
-  const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), timeoutMs);
-  try {
-    const r = await fetchFn(url, {
-      redirect: "follow",
-      headers: { "user-agent": `claudedock/${APP_VERSION}` },
-      signal: ctl.signal,
-    });
-    if (!r.ok) throw new Error(`HTTP ${r.status}`);
-    return new Uint8Array(await r.arrayBuffer());
-  } finally {
-    clearTimeout(timer);
+async function fetchWithProxyAndTimeout(
+  url: string,
+  fetchFn: typeof fetch,
+  timeoutMs: number,
+  headers: Record<string, string>,
+  proxyOpt?: { url?: string; fromWinReg: boolean },
+): Promise<Response> {
+  const attempt = async (proxyUrl?: string): Promise<Response> => {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), timeoutMs);
+    try {
+      const init: Record<string, unknown> = { redirect: "follow", headers, signal: ctl.signal };
+      if (proxyUrl) init.proxy = proxyUrl;
+      const r = await fetchFn(url, init as RequestInit);
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      return r;
+    } catch (e) {
+      if (ctl.signal.aborted) {
+        throw new Error("请求超时（请检查网络/代理，或按 h 设置国内更新镜像）");
+      }
+      throw e;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  if (proxyOpt?.url) {
+    try {
+      return await attempt(proxyOpt.url);
+    } catch (e) {
+      // 若注册表残留已关闭的本地代理（秒拒连接），自动回退直连再试一次
+      if (proxyOpt.fromWinReg && !String((e as Error).message ?? e).includes("请求超时")) {
+        return await attempt(undefined);
+      }
+      throw e;
+    }
   }
+  return await attempt(undefined);
+}
+
+async function fetchJsonWithTimeout(
+  url: string,
+  fetchFn: typeof fetch,
+  timeoutMs: number,
+  proxyOpt?: { url?: string; fromWinReg: boolean },
+): Promise<unknown> {
+  const r = await fetchWithProxyAndTimeout(
+    url,
+    fetchFn,
+    timeoutMs,
+    { "user-agent": `claudedock/${APP_VERSION}`, accept: "application/json" },
+    proxyOpt,
+  );
+  return await r.json();
+}
+
+async function fetchBytesWithTimeout(
+  url: string,
+  fetchFn: typeof fetch,
+  timeoutMs: number,
+  proxyOpt?: { url?: string; fromWinReg: boolean },
+): Promise<Uint8Array> {
+  const r = await fetchWithProxyAndTimeout(
+    url,
+    fetchFn,
+    timeoutMs,
+    { "user-agent": `claudedock/${APP_VERSION}` },
+    proxyOpt,
+  );
+  return new Uint8Array(await r.arrayBuffer());
 }
 
 function parseManifest(raw: unknown): ReleaseManifest {
@@ -179,9 +263,12 @@ export function resolveUpdateRepos(home: string): { lp: LoadedProduct | null; co
 /** 并发检查核心与（若在产品模式）产品配置的最新版本 */
 export async function checkForUpdates(home: string, deps: UpdateDeps = {}): Promise<UpdateCheckResult> {
   const fetchFn = deps.fetchFn ?? fetch;
-  const timeoutMs = deps.timeoutMs ?? 8000;
+  const timeoutMs = deps.timeoutMs ?? 15_000;
   const info = resolveUpdateRepos(home);
   const mirror = deps.mirror !== undefined ? deps.mirror : info.mirror;
+  const proxyOpt = deps.fetchFn
+    ? (deps.proxy ? { url: deps.proxy, fromWinReg: false } : undefined)
+    : (deps.proxy ? { url: deps.proxy, fromWinReg: false } : resolveUpdateProxy());
 
   const checkOne = async (
     repo: string,
@@ -189,7 +276,7 @@ export async function checkForUpdates(home: string, deps: UpdateDeps = {}): Prom
     pickAsset: (m: ReleaseManifest) => ReleaseAssetInfo | undefined,
   ): Promise<TrackCheck> => {
     try {
-      const raw = await fetchJsonWithTimeout(latestManifestUrl(repo, mirror), fetchFn, timeoutMs);
+      const raw = await fetchJsonWithTimeout(latestManifestUrl(repo, mirror), fetchFn, timeoutMs, proxyOpt);
       const m = parseManifest(raw);
       const asset = pickAsset(m);
       const hasUpdate = compareVersions(m.version, current) > 0 && Boolean(asset?.url && asset?.sha256);
@@ -244,10 +331,13 @@ export async function applyCoreUpdate(
   const fetchFn = deps.fetchFn ?? fetch;
   const info = resolveUpdateRepos(home);
   const mirror = deps.mirror !== undefined ? deps.mirror : info.mirror;
+  const proxyOpt = deps.fetchFn
+    ? (deps.proxy ? { url: deps.proxy, fromWinReg: false } : undefined)
+    : (deps.proxy ? { url: deps.proxy, fromWinReg: false } : resolveUpdateProxy());
   const url = applyMirror(asset.url, mirror);
 
   deps.onProgress?.(`正在下载核心 ${targetVersion}（${asset.name}）…`);
-  const zipBytes = await fetchBytesWithTimeout(url, fetchFn, deps.timeoutMs ?? 120_000);
+  const zipBytes = await fetchBytesWithTimeout(url, fetchFn, deps.timeoutMs ?? 180_000, proxyOpt);
   const actualSha = sha256Hex(zipBytes);
   if (actualSha.toLowerCase() !== asset.sha256.trim().toLowerCase()) {
     throw new Error(`核心包 SHA-256 校验失败（期望 ${asset.sha256.slice(0, 12)}，实际 ${actualSha.slice(0, 12)}）`);
@@ -321,10 +411,13 @@ export async function applyProductUpdate(
   if (!info.lp) throw new Error("当前不是产品模式，无法更新产品配置包");
   const fetchFn = deps.fetchFn ?? fetch;
   const mirror = deps.mirror !== undefined ? deps.mirror : info.mirror;
+  const proxyOpt = deps.fetchFn
+    ? (deps.proxy ? { url: deps.proxy, fromWinReg: false } : undefined)
+    : (deps.proxy ? { url: deps.proxy, fromWinReg: false } : resolveUpdateProxy());
   const url = applyMirror(asset.url, mirror);
 
   deps.onProgress?.(`正在下载产品配置 ${targetVersion}（${asset.name}）…`);
-  const zipBytes = await fetchBytesWithTimeout(url, fetchFn, deps.timeoutMs ?? 60_000);
+  const zipBytes = await fetchBytesWithTimeout(url, fetchFn, deps.timeoutMs ?? 90_000, proxyOpt);
   const actualSha = sha256Hex(zipBytes);
   if (actualSha.toLowerCase() !== asset.sha256.trim().toLowerCase()) {
     throw new Error(`产品包 SHA-256 校验失败（期望 ${asset.sha256.slice(0, 12)}，实际 ${actualSha.slice(0, 12)}）`);

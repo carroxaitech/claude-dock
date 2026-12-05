@@ -176,10 +176,10 @@ async function launchLoop(home: string, lp: LoadedProduct, io: LaunchIO, deps: L
     await showQr();
   }
 
-  // 后台静默检查更新（2 秒超时，仅在交互终端且配置了 update 字段时触发，不阻塞菜单显示）
+  // 后台静默检查更新（6 秒超时，仅在交互终端且配置了 update 字段时触发，不阻塞菜单显示）
   let updateResult: UpdateCheckResult | null = null;
   if (io.keys && lp.product.update) {
-    void checkForUpdates(home, { timeoutMs: 2500 }).then((r) => { updateResult = r; }).catch(() => undefined);
+    void checkForUpdates(home, { timeoutMs: 6000 }).then((r) => { updateResult = r; }).catch(() => undefined);
   }
 
   // ---- 主循环：每轮重新读取目录列表与状态（功能键执行后整屏重绘） ----

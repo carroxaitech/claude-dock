@@ -9,7 +9,7 @@ import { loadProduct } from "../src/product";
 import { ensureProfileFromExample } from "../src/profile";
 import {
   applyCoreUpdate, applyMirror, applyProductUpdate, checkForUpdates,
-  compareVersions, isProtectedUserPath, latestManifestUrl,
+  compareVersions, isProtectedUserPath, latestManifestUrl, parseWindowsProxyServer,
 } from "../src/updater";
 import { cleanupDir, tmpDir } from "./util";
 
@@ -72,6 +72,10 @@ test("版本号比较、镜像拼接与受保护路径过滤", () => {
   expect(isProtectedUserPath("templates/claudecode.tpl.json")).toBe(false);
   expect(isProtectedUserPath("product.json")).toBe(false);
   expect(isProtectedUserPath("README.md")).toBe(false);
+  expect(parseWindowsProxyServer("127.0.0.1:10808")).toBe("http://127.0.0.1:10808");
+  expect(parseWindowsProxyServer("http=127.0.0.1:7890;https=127.0.0.1:7891")).toBe("http://127.0.0.1:7891");
+  expect(parseWindowsProxyServer("socks5://127.0.0.1:1080")).toBe("socks5://127.0.0.1:1080");
+  expect(parseWindowsProxyServer("")).toBeUndefined();
 });
 
 test(".example 首次运行自动初始化且绝不覆盖已有配置", () => {
