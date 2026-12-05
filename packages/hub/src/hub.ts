@@ -4,10 +4,17 @@ import { FormatErrorCounter, FrameRateLimiter, HUB_LIMITS } from "./limits";
 import { log } from "./log";
 import { createPushService, type PushService } from "./push";
 import { serveStatic, withSecurityHeaders } from "./static";
+import { createUpdateProxy } from "./update-proxy";
 
 export interface HubOptions {
   port: number; host: string; dataDir: string; webRoot: string;
   deviceToken: string; publicUrl?: string;
+  /** 允许 /updates/ 中转的 GitHub 仓库白名单（逗号分隔或数组；传 "none" 关闭） */
+  updateAllowRepos?: string | readonly string[];
+  /** 是否允许免 DEVICE_TOKEN 公开访问 /updates/（默认 false，必须携带设备令牌） */
+  updatePublic?: boolean;
+  /** 测试注入用：替换更新中转的上游 fetch */
+  updateFetchFn?: typeof fetch;
   onFrame?: (direction: "in" | "out", connKind: "agent" | "browser", data: string) => void;
   /** 连接建立后必须在此时间内完成 auth / hello，否则以 4408 关闭（默认 10 秒，P17-S5；P18-S10 由 1008 改为 4408） */
   authTimeoutMs?: number;
@@ -45,6 +52,12 @@ export function createHub(opts: HubOptions): HubHandle {
   const authStore = new AuthStore(opts.dataDir);
   authStore.load();
   const pushService = createPushService(authStore, { publicUrl: opts.publicUrl });
+  const updateProxy = createUpdateProxy({
+    deviceToken: opts.deviceToken,
+    allowRepos: opts.updateAllowRepos,
+    allowPublic: opts.updatePublic,
+    fetchFn: opts.updateFetchFn,
+  });
   const agents = new Map<string, Ws>();
   const browsers = new Map<string, { ws: Ws; deviceId: string }>();
 
@@ -85,6 +98,10 @@ export function createHub(opts: HubOptions): HubHandle {
         if (url.pathname.startsWith("/api/push/")) {
           const pushRes = await pushService.handleHttp(req, url);
           if (pushRes) return withSecurityHeaders(pushRes);
+        }
+        if (url.pathname.startsWith("/updates/")) {
+          const updRes = await updateProxy.handle(req, url);
+          if (updRes) return withSecurityHeaders(updRes);
         }
         if (opts.handleHttp) {
           const extra = await opts.handleHttp(req, url, authStore);

@@ -9,7 +9,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { unzipSync } from "fflate";
-import { loadConfig } from "./config";
+import { isHubConfigured, loadConfig, type DockConfig } from "./config";
 import { ensureDaemon, stopDaemon } from "./daemon/daemon";
 import { APP_VERSION } from "./main-shared";
 import { loadProduct, type LoadedProduct } from "./product";
@@ -44,6 +44,7 @@ export interface TrackCheck {
   current: string;
   latest?: string;
   hasUpdate: boolean;
+  via?: "hub" | "mirror" | "github";
   notes?: string;
   asset?: ReleaseAssetInfo;
   error?: string;
@@ -89,6 +90,31 @@ export function applyMirror(url: string, mirror?: string): string {
 export function latestManifestUrl(repo: string, mirror?: string): string {
   const clean = repo.trim().replace(/^https?:\/\/github\.com\//i, "").replace(/^\/+|\/+$/g, "");
   return applyMirror(`https://github.com/${clean}/releases/latest/download/latest.json`, mirror);
+}
+
+/** 从已配置的 hubUrl（wss://host/agent）推导出 Hub 的 HTTPS 基址与设备令牌；未配置返回 null */
+export function hubRelayFromConfig(cfg: Pick<DockConfig, "hubUrl" | "deviceToken">): { baseUrl: string; token: string } | null {
+  if (!isHubConfigured(cfg) || !cfg.deviceToken?.trim()) return null;
+  try {
+    const u = new URL(cfg.hubUrl.trim());
+    const proto = u.protocol === "wss:" ? "https:" : u.protocol === "ws:" ? "http:" : u.protocol;
+    if (proto !== "https:" && proto !== "http:") return null;
+    return { baseUrl: `${proto}//${u.host}`, token: cfg.deviceToken.trim() };
+  } catch {
+    return null;
+  }
+}
+
+export function hubManifestUrl(hubBaseUrl: string, repo: string): string {
+  const clean = repo.trim().replace(/^https?:\/\/github\.com\//i, "").replace(/^\/+|\/+$/g, "");
+  return `${hubBaseUrl.replace(/\/+$/, "")}/updates/${clean}/latest.json`;
+}
+
+/** 将 GitHub Release 下载直链转为 Hub /updates/ 中转地址；非标准 GitHub 下载链返回 null */
+export function hubAssetUrlFromGitHub(hubBaseUrl: string, assetUrl: string): string | null {
+  const m = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/releases\/download\/([^/]+)\/([^/?#]+)$/i.exec(assetUrl.trim());
+  if (!m) return null;
+  return `${hubBaseUrl.replace(/\/+$/, "")}/updates/${m[1]}/download/${m[2]}/${m[3]}`;
 }
 
 function sha256Hex(bytes: Uint8Array): string {
@@ -199,12 +225,13 @@ async function fetchJsonWithTimeout(
   fetchFn: typeof fetch,
   timeoutMs: number,
   proxyOpt?: { url?: string; fromWinReg: boolean },
+  extraHeaders?: Record<string, string>,
 ): Promise<unknown> {
   const r = await fetchWithProxyAndTimeout(
     url,
     fetchFn,
     timeoutMs,
-    { "user-agent": `claudedock/${APP_VERSION}`, accept: "application/json" },
+    { "user-agent": `claudedock/${APP_VERSION}`, accept: "application/json", ...(extraHeaders ?? {}) },
     proxyOpt,
   );
   return await r.json();
@@ -215,12 +242,13 @@ async function fetchBytesWithTimeout(
   fetchFn: typeof fetch,
   timeoutMs: number,
   proxyOpt?: { url?: string; fromWinReg: boolean },
+  extraHeaders?: Record<string, string>,
 ): Promise<Uint8Array> {
   const r = await fetchWithProxyAndTimeout(
     url,
     fetchFn,
     timeoutMs,
-    { "user-agent": `claudedock/${APP_VERSION}` },
+    { "user-agent": `claudedock/${APP_VERSION}`, ...(extraHeaders ?? {}) },
     proxyOpt,
   );
   return new Uint8Array(await r.arrayBuffer());
@@ -245,11 +273,23 @@ function parseManifest(raw: unknown): ReleaseManifest {
   };
 }
 
-export function resolveUpdateRepos(home: string): { lp: LoadedProduct | null; coreRepo: string; productRepo: string; productVersion: string; mirror: string } {
+export function resolveUpdateRepos(home: string): {
+  lp: LoadedProduct | null;
+  coreRepo: string;
+  productRepo: string;
+  productVersion: string;
+  mirror: string;
+  hubRelay: { baseUrl: string; token: string } | null;
+} {
   let lp: LoadedProduct | null = null;
   try { lp = loadProduct(home); } catch { lp = null; }
   let cfgMirror = "";
-  try { cfgMirror = loadConfig(home).updateMirror ?? ""; } catch { cfgMirror = ""; }
+  let hubRelay: { baseUrl: string; token: string } | null = null;
+  try {
+    const cfg = loadConfig(home);
+    cfgMirror = cfg.updateMirror ?? "";
+    hubRelay = hubRelayFromConfig(cfg);
+  } catch { /* ignore */ }
   const u = lp?.product.update;
   return {
     lp,
@@ -257,10 +297,11 @@ export function resolveUpdateRepos(home: string): { lp: LoadedProduct | null; co
     productRepo: u?.productRepo?.trim() || "",
     productVersion: lp?.product.version?.trim() || APP_VERSION,
     mirror: cfgMirror.trim() || u?.mirror?.trim() || "",
+    hubRelay,
   };
 }
 
-/** 并发检查核心与（若在产品模式）产品配置的最新版本 */
+/** 并发检查核心与（若在产品模式）产品配置的最新版本（已配 Hub 时优先经 Hub 鉴权中转，失败自动回退直连 GitHub） */
 export async function checkForUpdates(home: string, deps: UpdateDeps = {}): Promise<UpdateCheckResult> {
   const fetchFn = deps.fetchFn ?? fetch;
   const timeoutMs = deps.timeoutMs ?? 15_000;
@@ -276,7 +317,26 @@ export async function checkForUpdates(home: string, deps: UpdateDeps = {}): Prom
     pickAsset: (m: ReleaseManifest) => ReleaseAssetInfo | undefined,
   ): Promise<TrackCheck> => {
     try {
-      const raw = await fetchJsonWithTimeout(latestManifestUrl(repo, mirror), fetchFn, timeoutMs, proxyOpt);
+      let raw: unknown;
+      let via: "hub" | "mirror" | "github" = mirror ? "mirror" : "github";
+      if (!mirror && info.hubRelay) {
+        try {
+          raw = await fetchJsonWithTimeout(
+            hubManifestUrl(info.hubRelay.baseUrl, repo),
+            fetchFn,
+            timeoutMs,
+            undefined,
+            { authorization: `Bearer ${info.hubRelay.token}` },
+          );
+          via = "hub";
+        } catch {
+          // 旧版 Hub 未开启 /updates/ 或仓库不在白名单时，自动回退直连 GitHub
+          raw = await fetchJsonWithTimeout(latestManifestUrl(repo, ""), fetchFn, timeoutMs, proxyOpt);
+          via = "github";
+        }
+      } else {
+        raw = await fetchJsonWithTimeout(latestManifestUrl(repo, mirror), fetchFn, timeoutMs, proxyOpt);
+      }
       const m = parseManifest(raw);
       const asset = pickAsset(m);
       const hasUpdate = compareVersions(m.version, current) > 0 && Boolean(asset?.url && asset?.sha256);
@@ -285,6 +345,7 @@ export async function checkForUpdates(home: string, deps: UpdateDeps = {}): Prom
         current,
         latest: m.version,
         hasUpdate,
+        via,
         ...(m.notes ? { notes: m.notes } : {}),
         ...(asset ? { asset } : {}),
       };
@@ -321,6 +382,31 @@ export function cleanupOldCoreBackups(baseDir: string): void {
   }
 }
 
+async function downloadAssetBytes(
+  assetUrl: string,
+  info: { mirror: string; hubRelay: { baseUrl: string; token: string } | null },
+  mirror: string,
+  fetchFn: typeof fetch,
+  timeoutMs: number,
+  proxyOpt?: { url?: string; fromWinReg: boolean },
+  onProgress?: (msg: string) => void,
+): Promise<Uint8Array> {
+  if (!mirror && info.hubRelay) {
+    const relayUrl = hubAssetUrlFromGitHub(info.hubRelay.baseUrl, assetUrl);
+    if (relayUrl) {
+      try {
+        onProgress?.("通过 Hub 中转拉取更新包…");
+        return await fetchBytesWithTimeout(relayUrl, fetchFn, timeoutMs, undefined, {
+          authorization: `Bearer ${info.hubRelay.token}`,
+        });
+      } catch {
+        onProgress?.("Hub 中转不可用，自动回退直连 GitHub…");
+      }
+    }
+  }
+  return await fetchBytesWithTimeout(applyMirror(assetUrl, mirror), fetchFn, timeoutMs, proxyOpt);
+}
+
 /** 下载并热替换核心引擎（claudedock.exe / <product.exeName> + ConPTY），不触碰任何用户配置 */
 export async function applyCoreUpdate(
   home: string,
@@ -334,10 +420,9 @@ export async function applyCoreUpdate(
   const proxyOpt = deps.fetchFn
     ? (deps.proxy ? { url: deps.proxy, fromWinReg: false } : undefined)
     : (deps.proxy ? { url: deps.proxy, fromWinReg: false } : resolveUpdateProxy());
-  const url = applyMirror(asset.url, mirror);
 
   deps.onProgress?.(`正在下载核心 ${targetVersion}（${asset.name}）…`);
-  const zipBytes = await fetchBytesWithTimeout(url, fetchFn, deps.timeoutMs ?? 180_000, proxyOpt);
+  const zipBytes = await downloadAssetBytes(asset.url, info, mirror, fetchFn, deps.timeoutMs ?? 180_000, proxyOpt, deps.onProgress);
   const actualSha = sha256Hex(zipBytes);
   if (actualSha.toLowerCase() !== asset.sha256.trim().toLowerCase()) {
     throw new Error(`核心包 SHA-256 校验失败（期望 ${asset.sha256.slice(0, 12)}，实际 ${actualSha.slice(0, 12)}）`);
@@ -414,10 +499,9 @@ export async function applyProductUpdate(
   const proxyOpt = deps.fetchFn
     ? (deps.proxy ? { url: deps.proxy, fromWinReg: false } : undefined)
     : (deps.proxy ? { url: deps.proxy, fromWinReg: false } : resolveUpdateProxy());
-  const url = applyMirror(asset.url, mirror);
 
   deps.onProgress?.(`正在下载产品配置 ${targetVersion}（${asset.name}）…`);
-  const zipBytes = await fetchBytesWithTimeout(url, fetchFn, deps.timeoutMs ?? 90_000, proxyOpt);
+  const zipBytes = await downloadAssetBytes(asset.url, info, mirror, fetchFn, deps.timeoutMs ?? 90_000, proxyOpt, deps.onProgress);
   const actualSha = sha256Hex(zipBytes);
   if (actualSha.toLowerCase() !== asset.sha256.trim().toLowerCase()) {
     throw new Error(`产品包 SHA-256 校验失败（期望 ${asset.sha256.slice(0, 12)}，实际 ${actualSha.slice(0, 12)}）`);

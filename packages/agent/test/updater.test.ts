@@ -201,3 +201,59 @@ test("[h] 远程服务配置：在产品模式下保存真实 hubUrl 与 deviceT
   expect(cfg.deviceToken).toBe("real-device-token-0123456789");
   expect(isHubConfigured(cfg)).toBe(true);
 });
+
+test("已配 Hub 时优先经 Hub /updates/ 携带 Bearer 令牌拉取，Hub 不可用时自动回退 GitHub", async () => {
+  const { home } = setupProductDir();
+  const te = new TextEncoder();
+  const coreZip = zipSync({ "claudedock.exe": te.encode("NEW-VIA-HUB") });
+  const coreManifest = {
+    schema: 1,
+    kind: "core",
+    version: "9.5.0",
+    assets: {
+      core: {
+        name: "claudedock-core-v9.5.0-win-x64.zip",
+        url: "https://github.com/carroxaitech/claude-dock/releases/download/v9.5.0/claudedock-core-v9.5.0-win-x64.zip",
+        size: coreZip.byteLength,
+        sha256: sha(coreZip),
+      },
+    },
+  };
+  const prodManifest = { schema: 1, kind: "product", version: "1.3.0", assets: {} };
+  const calls: Array<{ url: string; auth?: string }> = [];
+
+  const mockFetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    const u = String(url);
+    const hdrs = (init?.headers ?? {}) as Record<string, string>;
+    calls.push({ url: u, auth: hdrs.authorization });
+    // core 经 Hub 中转成功
+    if (u === "https://my-hub.test/updates/carroxaitech/claude-dock/latest.json" && hdrs.authorization === "Bearer tok-real-1234567890abcdef") {
+      return Response.json(coreManifest);
+    }
+    if (u === "https://my-hub.test/updates/carroxaitech/claude-dock/download/v9.5.0/claudedock-core-v9.5.0-win-x64.zip" && hdrs.authorization === "Bearer tok-real-1234567890abcdef") {
+      return new Response(coreZip);
+    }
+    // product 模拟旧 Hub 返回 404 → 自动回退直连 GitHub
+    if (u === "https://my-hub.test/updates/carroxaitech/yy-claude/latest.json") {
+      return new Response("not found", { status: 404 });
+    }
+    if (u === "https://github.com/carroxaitech/yy-claude/releases/latest/download/latest.json") {
+      return Response.json(prodManifest);
+    }
+    return new Response("not found", { status: 404 });
+  }) as typeof fetch;
+
+  const check = await checkForUpdates(home, { fetchFn: mockFetch });
+  expect(check.core.hasUpdate).toBe(true);
+  expect(check.core.via).toBe("hub");
+  expect(check.product?.via).toBe("github");
+  expect(calls.some((c) => c.url.startsWith("https://my-hub.test/updates/carroxaitech/claude-dock/latest.json") && c.auth === "Bearer tok-real-1234567890abcdef")).toBe(true);
+
+  const res = await applyCoreUpdate(home, "9.5.0", check.core.asset!, {
+    fetchFn: mockFetch,
+    stopDaemonFn: async () => undefined,
+    startDaemonFn: async () => undefined,
+  });
+  expect(res.updatedFiles).toContain("yy-agent.exe");
+  expect(calls.some((c) => c.url.includes("/updates/carroxaitech/claude-dock/download/v9.5.0/"))).toBe(true);
+});

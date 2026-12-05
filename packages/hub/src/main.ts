@@ -17,5 +17,7 @@ const hub = createHub({
   webRoot: process.env.WEB_ROOT ?? "./web",
   deviceToken,
   publicUrl: process.env.PUBLIC_URL,
+  updateAllowRepos: process.env.UPDATE_ALLOW_REPOS,
+  updatePublic: /^(1|true|yes)$/i.test(process.env.UPDATE_PUBLIC ?? ""),
 });
 log("info", "hub", "started", { url: hub.url, publicUrl: process.env.PUBLIC_URL ?? "" });

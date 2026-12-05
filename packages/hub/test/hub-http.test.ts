@@ -1,6 +1,7 @@
 import { test, expect, afterAll } from "bun:test";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { APP_VERSION } from "@claudedock/shared";
 import { createHub } from "../src/hub";
 
 const root = join(import.meta.dir, "..", "..", "..", "..", "tmp", `test-${crypto.randomUUID()}`);
@@ -15,7 +16,7 @@ test("healthz 与安全头", async () => {
   const r = await fetch(`${hub.url}/healthz`);
   expect(r.status).toBe(200);
   const body = await r.json() as { ok: boolean; version: string };
-  expect(body.ok).toBe(true); expect(body.version).toBe("1.2.0");
+  expect(body.ok).toBe(true); expect(body.version).toBe(APP_VERSION);
   expect(r.headers.get("x-content-type-options")).toBe("nosniff");
   expect(r.headers.get("referrer-policy")).toBe("no-referrer");
 });
