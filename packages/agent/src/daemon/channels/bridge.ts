@@ -1081,8 +1081,8 @@ export class ChannelBridge {
     if (a.t === "tui_key") {
       const tc = this.activeTui.get(a.sessionId);
       if (!tc) { await this.o.transport.ackButton(e.callbackId, "终端卡片已关闭"); return; }
-      if (tc.busy) { await this.o.transport.ackButton(e.callbackId, "正在刷新…"); return; }
-      await this.o.transport.ackButton(e.callbackId, a.key === "refresh" ? "已刷新" : "已发送");
+      if (tc.busy) { await this.o.transport.ackButton(e.callbackId); return; }
+      await this.o.transport.ackButton(e.callbackId);
       await this.handleTuiKey(a.sessionId, a.key);
       return;
     }

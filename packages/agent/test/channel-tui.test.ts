@@ -254,11 +254,12 @@ describe("ChannelBridge 通用 TUI 斜杠命令卡片", () => {
     expect(card1.msg.codeBlock).toContain("Option A");
     expect((card1.msg.buttons ?? []).flat().map((b) => b.text)).toEqual(["⬆", "⬇", "⬅", "➡", "Tab", "确认", "Esc", "刷新"]);
 
-    // 点下箭头 → 发送 down 按键并原地编辑同一条消息
+    // 点下箭头 → 发送 down 按键、静默应答（不弹「已发送」toast）并原地编辑同一条消息
     h.setScreen(moved);
     h.clickBtn(card1.msg, "⬇", card1.id);
     await Bun.sleep(80);
     expect(h.toDaemon.some((m) => m.type === "input.keys" && m.keys[0] === "down")).toBe(true);
+    expect(h.tr.acks.at(-1)?.text).toBeUndefined();
     expect(h.tr.edits.length).toBe(1);
     expect(h.tr.edits[0]!.msg.codeBlock).toContain("❯ Option B");
 
