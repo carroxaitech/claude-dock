@@ -150,7 +150,8 @@ describe("tui 屏幕清洗与渲染辅助", () => {
         [{ text: "单按钮", data: "5" }],
       ],
     });
-    const elements = card.elements as Array<Record<string, unknown>>;
+    expect(card.schema).toBe("2.0");
+    const elements = (card.body as { elements: Array<Record<string, unknown>> }).elements;
     expect(elements[1]?.tag).toBe("hr");
     expect(elements[2]?.tag).toBe("div");
     expect((elements[2]?.text as { tag: string; content: string }).tag).toBe("plain_text");
@@ -158,7 +159,7 @@ describe("tui 屏幕清洗与渲染辅助", () => {
     expect(elements[4]?.tag).toBe("column_set");
     expect(elements[4]?.flex_mode).toBe("none");
     expect((elements[4]?.columns as unknown[]).length).toBe(4);
-    expect(elements[5]?.tag).toBe("action");
+    expect(elements[5]?.tag).toBe("button");
 
     const tg = formatTgBody({ text: "A & B", codeBlock: "1 < 2 > 0" });
     expect(tg.parse_mode).toBe("HTML");

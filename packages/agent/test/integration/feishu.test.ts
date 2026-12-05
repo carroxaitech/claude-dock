@@ -77,9 +77,26 @@ function fakeFeishu() {
   };
 }
 type Fake = ReturnType<typeof fakeFeishu>;
-const cardOf = (c: ApiCall) => JSON.parse(String(c.body.content)) as { elements: Record<string, any>[] };
-const textOf = (c: ApiCall) => String(cardOf(c).elements[0]?.text?.content ?? "");
-const buttonsOf = (c: ApiCall) => cardOf(c).elements.filter((e) => e.tag === "action").flatMap((e) => e.actions as { text: { content: string }; value: { d: string } }[]);
+const cardOf = (c: ApiCall) => JSON.parse(String(c.body.content)) as { schema?: string; body?: { elements: Record<string, any>[] }; elements?: Record<string, any>[] };
+const cardElements = (c: ApiCall) => cardOf(c).body?.elements ?? cardOf(c).elements ?? [];
+const textOf = (c: ApiCall) => String(cardElements(c)[0]?.text?.content ?? "");
+const buttonsOf = (c: ApiCall) => {
+  const out: Array<{ text: { content: string }; value: { d: string } }> = [];
+  const collect = (els: Record<string, any>[]) => {
+    for (const e of els) {
+      if (e.tag === "button") {
+        const d = e.behaviors?.[0]?.value?.d ?? e.value?.d;
+        if (typeof d === "string") out.push({ text: e.text, value: { d } });
+      } else if (e.tag === "action" && Array.isArray(e.actions)) {
+        for (const a of e.actions) out.push(a);
+      } else if (e.tag === "column_set" && Array.isArray(e.columns)) {
+        for (const col of e.columns) if (Array.isArray(col.elements)) collect(col.elements);
+      }
+    }
+  };
+  collect(cardElements(c));
+  return out;
+};
 const posts = (f: Fake, chat: string) => f.api.filter((c) => c.method === "POST" && c.body.receive_id === chat);
 const msgIdOf = (f: Fake, c: ApiCall) => `om_${f.api.filter((x) => x.method === "POST" && x.path.startsWith("/open-apis/im/v1/messages")).indexOf(c) + 1}`;
 async function waitPost(f: Fake, chat: string, pred: (t: string) => boolean, ms = 20000): Promise<ApiCall> {

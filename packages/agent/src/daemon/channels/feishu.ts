@@ -31,13 +31,16 @@ interface PendingCard { frame: PbFrame; timer: ReturnType<typeof setTimeout>; st
 const te = new TextEncoder();
 const td = new TextDecoder();
 
-/** 消息卡片（v1 结构）：
- * - codeBlock 不使用 ``` 代码块（飞书移动端会把代码块强制折叠到 5 行），改用分割线 + plain_text 全量直出；
- * - 多按钮行（>=2 个按钮）使用 column_set + flex_mode="none" 在移动端强制横向并排，避免竖向拉满整屏；
- * - update_multi 让卡片可以通过 PATCH 接口原地刷新。
+/**
+ * 飞书消息卡片（JSON 2.0 结构，已在飞书开放平台 POST + PATCH 实测通过）：
+ * - codeBlock 不使用 ``` 代码块（飞书移动端会强制折叠为 5 行），改用分割线 + plain_text 全量直出；
+ * - 多按钮行（>=2）使用 column_set + flex_mode="none" 在移动端横向并排（如 2×4 TUI 按键栏）；
+ * - 统一使用 schema: "2.0" + config.update_multi: true，保证 PATCH 原地更新前后 schema 一致。
  */
 export function feishuCard(m: ChatMessage): Record<string, unknown> {
-  const elements: Record<string, unknown>[] = [{ tag: "div", text: { tag: "plain_text", content: m.text || " " } }];
+  const elements: Record<string, unknown>[] = [
+    { tag: "div", text: { tag: "plain_text", content: m.text || " " } },
+  ];
   if (m.codeBlock !== undefined) {
     elements.push({ tag: "hr" });
     elements.push({ tag: "div", text: { tag: "plain_text", content: m.codeBlock || " " } });
@@ -55,18 +58,28 @@ export function feishuCard(m: ChatMessage): Record<string, unknown> {
           weight: 1,
           elements: [
             {
-              tag: "action",
-              actions: [{ tag: "button", text: { tag: "plain_text", content: b.text }, type: "default", value: { d: b.data } }],
+              tag: "button",
+              text: { tag: "plain_text", content: b.text },
+              type: "default",
+              width: "fill",
+              size: "small",
+              behaviors: [{ type: "callback", value: { d: b.data } }],
             },
           ],
         })),
       });
     } else if (row.length === 1) {
       const b = row[0]!;
-      elements.push({ tag: "action", actions: [{ tag: "button", text: { tag: "plain_text", content: b.text }, type: "default", value: { d: b.data } }] });
+      elements.push({
+        tag: "button",
+        text: { tag: "plain_text", content: b.text },
+        type: "default",
+        width: "fill",
+        behaviors: [{ type: "callback", value: { d: b.data } }],
+      });
     }
   }
-  return { config: { wide_screen_mode: true, update_multi: true }, elements };
+  return { schema: "2.0", config: { update_multi: true }, body: { elements } };
 }
 
 export class FeishuTransport implements ChatTransport {
@@ -356,7 +369,7 @@ export class FeishuTransport implements ChatTransport {
       const j = await r.json().catch(() => ({})) as Record<string, any>;
       // 99991663 / 99991664：访问凭证无效或过期，刷新后重试一次
       if ((j.code === 99991663 || j.code === 99991664) && attempt === 0) { this.token = null; continue; }
-      if (j.code !== 0) throw new Error(`feishu ${path.split("?")[0]} code ${j.code ?? r.status}`);
+      if (j.code !== 0) throw new Error(`feishu ${path.split("?")[0]} code ${j.code ?? r.status} ${String(j.msg ?? "").slice(0, 80)}`);
       return j;
     }
     throw new Error("unreachable");

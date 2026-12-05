@@ -332,7 +332,7 @@ async function launchLoop(home: string, lp: LoadedProduct, io: LaunchIO, deps: L
       const k = await io.keys.next();
       if (!k) return s === "" ? null : s;
       if (k.name === "enter") { io.write("\n"); return s; }
-      if (k.name === "escape" || k.name === "ctrlc") { io.write("\n"); return ""; }
+      if (k.name === "escape" || k.name === "ctrlc") { io.write("\n"); return null; }
       if (k.name === "backspace") {
         const chars = [...s];
         const last = chars.pop();

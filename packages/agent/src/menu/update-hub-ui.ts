@@ -54,7 +54,7 @@ export async function runHubSetup(home: string, ui: SetupUI): Promise<void> {
 }
 
 export async function runUpdateMenu(home: string, ui: SetupUI, deps: UpdateDeps = {}): Promise<void> {
-  ui.print("  正在检查 GitHub 最新版本…");
+  ui.print("  正在检查最新版本…");
   const res = await checkForUpdates(home, deps);
 
   const fmtTrack = (label: string, t: { repo: string; current: string; latest?: string; hasUpdate: boolean; via?: "hub" | "mirror" | "github"; error?: string; asset?: { name: string; size?: number } }) => {
@@ -74,15 +74,26 @@ export async function runUpdateMenu(home: string, ui: SetupUI, deps: UpdateDeps 
     return;
   }
 
-  const opts: string[] = [];
-  if (canCore && canProd) opts.push("[1] 全部更新（推荐）");
-  if (canCore) opts.push("[2] 仅更新核心引擎");
-  if (canProd) opts.push("[3] 仅更新产品配置与模型");
-  opts.push("[回车] 返回");
-  ui.print(`  ${opts.join("   ")}`);
-  const pick = ((await ui.readLine("  请选择: ")) ?? "").trim();
-  const doCore = (pick === "1" && canCore) || (pick === "2" && canCore);
-  const doProd = (pick === "1" && canProd) || (pick === "3" && canProd);
+  let doCore = false;
+  let doProd = false;
+  if (canCore && canProd) {
+    ui.print("  [回车] 全部更新（推荐）   [1] 仅更新核心引擎   [2] 仅更新产品配置   [n/Esc] 取消");
+    const rawPick = await ui.readLine("  请选择（默认回车全部更新）: ");
+    if (rawPick === null) return;
+    const pick = rawPick.trim().toLowerCase();
+    if (pick === "n" || pick === "0" || pick === "q") return;
+    doCore = pick === "" || pick === "y" || pick === "1";
+    doProd = pick === "" || pick === "y" || pick === "2";
+  } else {
+    const what = canCore ? "核心引擎" : "产品配置";
+    ui.print(`  [回车] 立即更新${what}   [n/Esc] 取消`);
+    const rawPick = await ui.readLine(`  按回车立即更新${what}（输入 n 或按 Esc 取消）: `);
+    if (rawPick === null) return;
+    const pick = rawPick.trim().toLowerCase();
+    if (pick === "n" || pick === "0" || pick === "q") return;
+    doCore = canCore;
+    doProd = canProd;
+  }
   if (!doCore && !doProd) return;
 
   const progressDeps: UpdateDeps = { ...deps, onProgress: (m) => ui.print(`  ${m}`) };

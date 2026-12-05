@@ -291,8 +291,13 @@ test("R12 飞书双向文件：post 图文混发落盘注入会话 + /files 按�
     cardMsg = fsMock.sentMsgs.find((m) => m.msg_type === "interactive" && JSON.stringify(m.content).includes("analysis.md"));
     return !!cardMsg;
   }, 10_000);
-  const elements = (cardMsg!.content.elements ?? []) as Array<{ tag: string; actions?: Array<{ value?: { d?: string }; text?: { content?: string } }> }>;
-  const btn = elements.flatMap((e) => e.actions ?? []).find((a) => a.text?.content?.includes("analysis.md"));
+  const rawEls = ((cardMsg!.content.body?.elements ?? cardMsg!.content.elements ?? []) as Array<Record<string, any>>);
+  const allBtns = rawEls.flatMap((e) => {
+    if (e.tag === "button") return [{ text: e.text, value: e.behaviors?.[0]?.value ?? e.value }];
+    if (e.tag === "action") return (e.actions ?? []);
+    return [];
+  }) as Array<{ value?: { d?: string }; text?: { content?: string } }>;
+  const btn = allBtns.find((a) => a.text?.content?.includes("analysis.md"));
   expect(btn?.value?.d).toBeTruthy();
 
   fsMock.pushCardAction(btn!.value!.d!);
