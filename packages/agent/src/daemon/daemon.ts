@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { statSync } from "node:fs";
 import type { BrowserMsg } from "@claudedock/shared";
-import { loadConfig, normalizeLinkedDirs, writeAccessUrl, type DockConfig } from "../config";
+import { loadConfig, writeAccessUrl, type DockConfig } from "../config";
 import { getEnv } from "../env";
 import { ensureIdentity, ensureLocal, loadIdentity } from "../identity";
 import { initLog, log } from "../log";
@@ -61,9 +61,8 @@ export async function startDaemon(opts: { home?: string; config?: DockConfig; co
   // P19-S8：聊天软件通道（本机虚拟浏览器 im:<通道>，D18）；Hub 不参与
   let channels: ChannelManager | null = null;
   let files!: FileService;
-  const linkedPaths = (c: DockConfig) => normalizeLinkedDirs(c.linkedDirs).map((d) => d.path);
   const registry = new Registry({
-    device: { name: deviceName(cfg), workDirs: phoneWorkDirs(cfg), allowAnyDir: cfg.allowAnyDir, linkedDirs: linkedPaths(cfg) },
+    device: { name: deviceName(cfg), workDirs: phoneWorkDirs(cfg), allowAnyDir: cfg.allowAnyDir },
     notify: cfg.notify,
     sendToBrowser: (to, msg) => {
       let outMsg = msg;
@@ -135,7 +134,7 @@ export async function startDaemon(opts: { home?: string; config?: DockConfig; co
     cfg = next;
     launcher.setConfig(next);
     registry.setNotify(next.notify);
-    registry.setDevice({ name: deviceName(next), workDirs: phoneWorkDirs(next), allowAnyDir: next.allowAnyDir, linkedDirs: linkedPaths(next) });
+    registry.setDevice({ name: deviceName(next), workDirs: phoneWorkDirs(next), allowAnyDir: next.allowAnyDir });
     registry.broadcastSnapshot();
     if (prev.hubUrl !== next.hubUrl || prev.deviceToken !== next.deviceToken || prev.e2e !== next.e2e || deviceName(prev) !== deviceName(next)) {
       try { writeAccessUrl(home, next, ensureIdentity(home)); } catch { /* ignore */ }

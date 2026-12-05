@@ -12,7 +12,6 @@ type Tab = "artifacts" | "browse" | "uploads";
 
 function scopeBadge(a: ArtifactItem): string {
   if (a.scope === "cwd") return `项目 · ${a.dirLabel}`;
-  if (a.scope === "linked") return `关联 · ${a.dirLabel}`;
   if (a.scope === "uploads") return "已上传";
   return `外部 · ${a.dirLabel}`;
 }
@@ -200,7 +199,7 @@ export default function FileDrawer({ sessionId, client, onClose, onAttachPath }:
           </button>
           <button type="button" role="tab" aria-selected={tab === "browse"} className={tab === "browse" ? "file-tab active" : "file-tab"}
             onClick={() => { setTab("browse"); setSelected(new Set()); }}>
-            工作区与关联目录
+            工作区目录
           </button>
           <button type="button" role="tab" aria-selected={tab === "uploads"} className={tab === "uploads" ? "file-tab active" : "file-tab"}
             onClick={() => { setTab("uploads"); setSelected(new Set()); }}>

@@ -1,5 +1,5 @@
 import { copyFileSync, existsSync, readFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 import { FILE_LIMITS } from "@claudedock/shared";
 import { atomicWriteFileSync } from "./atomic-write";
 import { iniWorkDirs, INI_SEED_LINES, parseIni, readAllLines } from "./ini";
@@ -18,38 +18,6 @@ export class ConfigError extends Error {
 }
 export const LAUNCHERS = ["auto", "wt", "pwsh", "powershell", "test-inline"] as const;
 export type Launcher = (typeof LAUNCHERS)[number];
-export interface LinkedDirObject {
-  path: string;
-  label?: string;
-  readOnly?: boolean;
-  forWorkDir?: string;
-}
-export type LinkedDirEntry = string | LinkedDirObject;
-export interface NormalizedLinkedDir {
-  path: string;
-  label: string;
-  readOnly: boolean;
-  forWorkDir?: string;
-}
-export function normalizeLinkedDirs(entries: LinkedDirEntry[] | undefined): NormalizedLinkedDir[] {
-  const out: NormalizedLinkedDir[] = [];
-  const seen = new Set<string>();
-  for (const raw of entries ?? []) {
-    const obj: LinkedDirObject = typeof raw === "string" ? { path: raw } : raw;
-    const p = obj.path.trim();
-    if (!p) continue;
-    const key = p.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push({
-      path: p,
-      label: obj.label?.trim() || basename(p.replace(/[\\/]+$/, "")) || p,
-      readOnly: obj.readOnly === true,
-      ...(obj.forWorkDir?.trim() ? { forWorkDir: obj.forWorkDir.trim() } : {}),
-    });
-  }
-  return out;
-}
 
 export interface DockConfig {
   hubUrl: string; deviceToken: string; deviceName: string;
@@ -62,10 +30,8 @@ export interface DockConfig {
   windowTitle: string;
   /** P19-S4：只允许目录本身、不放开子目录的工作目录（产品模式的"Agent 默认"即用户主目录） */
   workDirsExact: string[];
-  /** P19-S8：聊天软件通道（凭据只保存在本机配置，不显示、不写日志、不打进分发包） */
+  /** P19-S8：绑定应用通道（Telegram / 飞书；凭据只保存在本机配置，不显示、不写日志、不打进分发包） */
   channels: ChannelsConfig;
-  /** R12：手工配置的外部关联项目目录（支持字符串或带 label/readOnly/forWorkDir 的对象） */
-  linkedDirs: LinkedDirEntry[];
   /** R12：单文件传输体积上限（默认 50 MiB） */
   fileMaxBytes: number;
   /** R12：state/uploads 上传文件自动保留天数（默认 30 天，0 表示不自动清理） */
@@ -89,20 +55,10 @@ export const DEFAULT_CONFIG: DockConfig = {
   pcTypingGuardSeconds: 5, narrowIdleSeconds: 10,
   windowTitle: "", workDirsExact: [],
   channels: structuredClone(DEFAULT_CHANNELS),
-  linkedDirs: [],
   fileMaxBytes: FILE_LIMITS.MAX_FILE_BYTES,
   uploadRetentionDays: 30,
   updateMirror: "",
 };
-const LinkedDirSchema = z.union([
-  z.string(),
-  z.object({
-    path: z.string(),
-    label: z.string().optional(),
-    readOnly: z.boolean().optional(),
-    forWorkDir: z.string().optional(),
-  }).loose(),
-]);
 const NotifySchema = z.object({
   decision: z.boolean().default(true), done: z.boolean().default(true),
   error: z.boolean().default(true), doneMinSeconds: z.number().finite().nonnegative().default(30),
@@ -123,7 +79,6 @@ const ConfigSchema = z.object({
     telegram: z.object({ enabled: z.boolean().default(false), botToken: z.string().default(""), proxy: z.string().default("") }).loose().default(DEFAULT_CHANNELS.telegram),
     feishu: z.object({ enabled: z.boolean().default(false), appId: z.string().default(""), appSecret: z.string().default("") }).loose().default(DEFAULT_CHANNELS.feishu),
   }).loose().default(DEFAULT_CHANNELS),
-  linkedDirs: z.array(LinkedDirSchema).default([]),
   fileMaxBytes: z.number().int().positive().max(FILE_LIMITS.MAX_FILE_BYTES).default(FILE_LIMITS.MAX_FILE_BYTES),
   uploadRetentionDays: z.number().int().nonnegative().default(30),
   updateMirror: z.string().default(""),

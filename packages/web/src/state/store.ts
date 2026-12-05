@@ -2,7 +2,7 @@ import { useSyncExternalStore } from "react";
 import type { AgentMsg, ArtifactItem, Block, Decision, SessionState, SessionSummary, TerminalFrame } from "@claudedock/shared";
 
 export type ConnStatus = "idle" | "connecting" | "open" | "closed" | "error";
-export interface DeviceInfo { name: string; workDirs: string[]; allowAnyDir: boolean; linkedDirs?: string[] }
+export interface DeviceInfo { name: string; workDirs: string[]; allowAnyDir: boolean }
 export interface ClosedNote { outcome: string; by: string; at: number; sessionId?: string; title?: string }
 
 export interface WebState {

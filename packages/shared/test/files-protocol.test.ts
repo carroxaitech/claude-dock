@@ -26,7 +26,7 @@ describe("R12 文件协议 Schema 校验", () => {
         type: "artifacts", v: 1, sessionId: "s1", reset: false,
         items: [{
           path: "D:\\Work\\out.md", name: "out.md", dir: "D:\\Work", dirLabel: "Work",
-          ext: ".md", size: 128, mtime: Date.now(), action: "created", scope: "linked", exists: true,
+          ext: ".md", size: 128, mtime: Date.now(), action: "created", scope: "cwd", exists: true,
         }],
       },
       {

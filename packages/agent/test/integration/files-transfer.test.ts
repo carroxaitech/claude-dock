@@ -14,8 +14,6 @@ import { waitFor } from "../util";
 
 let stack: Stack;
 let client: HubClient;
-let linkedRw: string;
-let linkedRo: string;
 let externalDir: string;
 let hubFrames: string[] = [];
 
@@ -25,21 +23,8 @@ beforeAll(async () => {
     onHubFrame: (_dir, _kind, data) => { hubFrames.push(data); },
   });
   const baseDir = dirname(stack.workDir);
-  linkedRw = join(baseDir, "linked-rw");
-  linkedRo = join(baseDir, "linked-ro");
   externalDir = join(baseDir, "external-out");
-  mkdirSync(linkedRw, { recursive: true });
-  mkdirSync(linkedRo, { recursive: true });
   mkdirSync(externalDir, { recursive: true });
-
-  // 写入带关联目录的新配置，触发守护进程热加载
-  const cfgPath = join(stack.home, "config.json");
-  const rawCfg = JSON.parse(readFileSync(cfgPath, "utf8")) as Record<string, unknown>;
-  rawCfg.linkedDirs = [
-    { path: linkedRw, label: "关联工程", readOnly: false },
-    { path: linkedRo, label: "只读资料", readOnly: true },
-  ];
-  writeFileSync(cfgPath, JSON.stringify(rawCfg, null, 2));
 
   const id = loadIdentity(stack.home)!;
   client = new HubClient({
@@ -50,7 +35,7 @@ beforeAll(async () => {
   await waitFor(async () => {
     try {
       const r = await fetchFileRoots(client);
-      return r.roots.some((x) => x.kind === "linked");
+      return r.roots.some((x) => x.kind === "work");
     } catch { return false; }
   }, 10_000);
 }, 30_000);
@@ -60,19 +45,19 @@ afterAll(async () => {
   await stack?.stop();
 });
 
-test("R12 E2EE 分片下载与上传（多片流控 + 校验和 + 关联目录 + Hub 全程密文）", async () => {
-  // 1. 准备超过 3 个分片（> 500 KiB）的二进制测试文件，放在关联目录中
+test("R12 E2EE 分片下载与上传（多片流控 + 校验和 + 工作区目录 + Hub 全程密文）", async () => {
+  // 1. 准备超过 3 个分片（> 500 KiB）的二进制测试文件，放在工作目录中
   const bigBytes = randomBytes(520 * 1024);
   const bigSha = createHash("sha256").update(bigBytes).digest("hex");
-  const bigPath = join(linkedRw, "artifact-big.bin");
+  const bigPath = join(stack.workDir, "artifact-big.bin");
   writeFileSync(bigPath, bigBytes);
 
   // 2. 列出根目录与目录条目
   const roots = await fetchFileRoots(client);
-  expect(roots.roots.some((r) => r.kind === "linked" && r.label.includes("关联工程"))).toBe(true);
+  expect(roots.roots.some((r) => r.kind === "work")).toBe(true);
   expect(roots.roots.some((r) => r.kind === "uploads")).toBe(true);
 
-  const listed = await fetchFileList(client, linkedRw);
+  const listed = await fetchFileList(client, stack.workDir);
   expect(listed.error).toBeUndefined();
   expect(listed.readOnly).toBe(false);
   expect(listed.entries.some((e) => e.name === "artifact-big.bin")).toBe(true);
@@ -111,18 +96,18 @@ test("R12 E2EE 分片下载与上传（多片流控 + 校验和 + 关联目录 +
   const dayDir = join(upRes.path, "..");
   expect(readdirSync(dayDir).some((n) => n.endsWith(".part"))).toBe(false);
 
-  // 5. 上传到关联目录（可写）+ 同名自动加 (1)；上传到只读关联目录被拒绝
-  const smallBuf = new TextEncoder().encode("hello linked");
+  // 5. 上传到工作目录 + 同名自动加 (1)；上传到未授权外部目录被拒绝
+  const smallBuf = new TextEncoder().encode("hello work");
   const mkFile = (name: string) => ({
     name, size: smallBuf.byteLength, type: "text/plain",
     arrayBuffer: async () => smallBuf.buffer.slice(smallBuf.byteOffset, smallBuf.byteOffset + smallBuf.byteLength) as ArrayBuffer,
   });
-  const firstUp = await uploadFile(client, mkFile("note.md"), { targetDir: linkedRw });
-  const secondUp = await uploadFile(client, mkFile("note.md"), { targetDir: linkedRw });
+  const firstUp = await uploadFile(client, mkFile("note.md"), { targetDir: stack.workDir });
+  const secondUp = await uploadFile(client, mkFile("note.md"), { targetDir: stack.workDir });
   expect(firstUp.name).toBe("note.md");
   expect(secondUp.name).toBe("note (1).md");
 
-  await expect(uploadFile(client, mkFile("denied.md"), { targetDir: linkedRo })).rejects.toThrow(/只读/);
+  await expect(uploadFile(client, mkFile("denied.md"), { targetDir: externalDir })).rejects.toThrow(/不允许上传|允许上传/);
 }, 30_000);
 
 test("R12 跨目录产物注入 + 多文件 ZIP 打包下载", async () => {

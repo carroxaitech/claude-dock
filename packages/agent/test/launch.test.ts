@@ -78,7 +78,7 @@ test("P19-S5 默认高亮上次目录：标题四行、★、回车打开并保�
   expect(r.out).toContain(`> [3] ★ ${b}`);
   expect(r.out).toContain("[1]   Agent 默认（不指定路径）");
   expect(r.out).toContain("[5] + 新增路径...");
-  expect(r.out).toContain("功能键: [c] 继续会话  [l] 关联目录  [h] 远程服务  [u] 检查更新  [q] 二维码  [r] 换链接  [s] 自启  [m] 聊天  [d] 诊断");
+  expect(r.out).toContain("功能键: [c] 继续会话  [u] 检查更新  [m] 绑定应用  [q] 二维码  [r] 换链接  [h] 远程服务  [s] 自启  [d] 诊断");
   expect(r.opens).toEqual([{ cwd: b, cont: false }]);
   expect(r.out).toContain(`工作目录: ${b}`);
   expect(r.out).toContain("已打开（窗口标题 yy-claude）");

@@ -3,7 +3,7 @@
  * - 强信号：Write / Edit / MultiEdit / NotebookEdit 工具调用中的 file_path；
  * - 弱信号：Bash / PowerShell / MCP 输出与 Stop 最终回复中提取到的本地绝对路径，
  *   经 existsSync + statSync 校验真实存在且为文件后自动收录；
- * - 无论文件落在当前项目 cwd、关联目录 linkedDirs 还是任意外部文件夹，均自动归类并实时推送。
+ * - 无论文件落在当前项目 cwd 还是任意外部文件夹，均自动归类并实时推送。
  */
 import { existsSync, statSync } from "node:fs";
 import { basename, dirname, extname, isAbsolute, normalize, relative, resolve } from "node:path";
@@ -31,22 +31,15 @@ export interface ArtifactTrackerOptions {
   cwd: string;
   sessionId: string;
   sessionTitle: string;
-  linkedDirs?: string[];
   onChange?: (changed: ArtifactItem[]) => void;
 }
 
 export class ArtifactTracker {
   private opts: ArtifactTrackerOptions;
   private items = new Map<string, ArtifactItem>();
-  private linkedReal: string[] = [];
 
   constructor(opts: ArtifactTrackerOptions) {
     this.opts = opts;
-    this.setLinkedDirs(opts.linkedDirs ?? []);
-  }
-
-  setLinkedDirs(dirs: string[]): void {
-    this.linkedReal = dirs.map((d) => resolveSafeRealPath(d) ?? normalize(resolve(d))).filter(Boolean);
   }
 
   all(): ArtifactItem[] {
@@ -80,13 +73,6 @@ export class ArtifactTracker {
     if (isSameOrInside(absPath, cwdReal)) {
       const relDir = relative(cwdReal, dir);
       return { scope: "cwd", dirLabel: relDir ? `./${relDir.replace(/\\/g, "/")}` : "项目根目录" };
-    }
-    for (const ld of this.linkedReal) {
-      if (isSameOrInside(absPath, ld)) {
-        const relDir = relative(ld, dir);
-        const rootName = basename(ld) || ld;
-        return { scope: "linked", dirLabel: relDir ? `${rootName}/${relDir.replace(/\\/g, "/")}` : rootName };
-      }
     }
     return { scope: "external", dirLabel: basename(dir) || dir };
   }

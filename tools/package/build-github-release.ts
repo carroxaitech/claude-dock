@@ -76,7 +76,6 @@ async function main(): Promise<void> {
     deviceToken: "",
     deviceName: "",
     workDirs: [],
-    linkedDirs: [],
     allowAnyDir: false,
     launcher: "auto",
     e2e: true,

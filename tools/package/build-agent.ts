@@ -52,7 +52,6 @@ async function main(): Promise<void> {
     deviceToken: flags["device-token"] ?? "",
     deviceName: "",
     workDirs: [] as string[],
-    linkedDirs: [] as string[],
     allowAnyDir: false,
     claudePath: "",
     claudeArgs: [] as string[],

@@ -6,7 +6,7 @@
  */
 import { existsSync, readdirSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { ConfigError, isHubConfigured, loadConfig, loadProductOrConfigError, loadRawConfig, normalizeLinkedDirs, saveConfig, type DockConfig, writeAccessUrl } from "../config";
+import { ConfigError, isHubConfigured, loadConfig, loadProductOrConfigError, type DockConfig, writeAccessUrl } from "../config";
 import { ensureIdentity, rotateIdentity } from "../identity";
 import { identityPath, homeDir } from "../paths";
 import { defaultEntryDir, type LoadedProduct } from "../product";
@@ -89,7 +89,7 @@ export function phoneStatusText(cfg: DockConfig, health: { hub?: string } | null
   const hub = !configured ? "Hub 未配置（按 h 设置）" : !health ? "后台服务未运行" : health.hub === "connected" ? "Hub 已连接" : health.hub === "error" ? "Hub 连接出错" : "Hub 连接中";
   return `${hub} · 开机自启 ${autostartOnNow ? "开" : "关"}`;
 }
-export const HOTKEY_LINE = "  功能键: [c] 继续会话  [l] 关联目录  [h] 远程服务  [u] 检查更新  [q] 二维码  [r] 换链接  [s] 自启  [m] 聊天  [d] 诊断";
+export const HOTKEY_LINE = "  功能键: [c] 继续会话  [u] 检查更新  [m] 绑定应用  [q] 二维码  [r] 换链接  [h] 远程服务  [s] 自启  [d] 诊断";
 
 /** 菜单块（标题提示行之后的部分）：每行补齐到同一宽度，高亮行反色，同原版 $render */
 export function menuBlock(labels: string[], cur: number, buffer: string, columns: number): string[] {
@@ -329,31 +329,6 @@ async function launchLoop(home: string, lp: LoadedProduct, io: LaunchIO, deps: L
         if (index >= entries.length) { println(color(C.yellow, "  请先用 ↑↓ 选中一个目录，再按 c。")); break; }
         return openAt(entries[index]!.path, true);
       }
-      case "l": {
-        const rawCfg = loadRawConfig(home);
-        const list = normalizeLinkedDirs(rawCfg.linkedDirs);
-        println("  关联项目目录（手机端「文件」可见，不影响启动工作目录）：");
-        if (list.length === 0) println("    （暂无）");
-        else list.forEach((d, i) => println(`    [${i + 1}] ${d.label} -> ${d.path}${d.readOnly ? "（只读）" : ""}`));
-        const ans = (await lineInput("  输入新目录路径添加，输入 -编号 删除（如 -1），直接回车返回: ")) ?? "";
-        const v = ans.trim();
-        if (!v) return "menu";
-        if (/^-\d+$/.test(v)) {
-          const idx = Number(v.slice(1)) - 1;
-          if (idx >= 0 && idx < rawCfg.linkedDirs.length) {
-            const [removed] = rawCfg.linkedDirs.splice(idx, 1);
-            saveConfig(home, rawCfg);
-            println(color(C.green, `  已删除关联目录：${typeof removed === "string" ? removed : removed?.path ?? ""}`));
-          } else {
-            println(color(C.yellow, "  编号无效"));
-          }
-        } else {
-          rawCfg.linkedDirs.push(v);
-          saveConfig(home, rawCfg);
-          println(color(C.green, `  已添加关联目录：${v}（手机端几秒内自动生效）`));
-        }
-        break;
-      }
       case "h": {
         await runHubSetup(home, { print: (l) => println(l), readLine: (p, mask) => lineInput(p, mask) });
         break;
@@ -437,7 +412,7 @@ export function cleanupLegacyTemp(root: string, now = Date.now()): number {
 }
 
 type MenuChoice = { kind: "select"; index: number } | { kind: "cancel"; eof?: boolean } | { kind: "hotkey"; key: string; index: number };
-const HOTKEYS = new Set(["c", "l", "h", "u", "q", "r", "s", "m", "d"]);
+const HOTKEYS = new Set(["c", "u", "m", "q", "r", "h", "s", "d"]);
 
 /** 原版方向键菜单：↑↓ 移动；数字缓冲 + 回车只移动高亮；0 回车 / Esc 退出；回车确认当前项 */
 async function arrowMenu(io: LaunchIO, labels: string[], mark: number): Promise<MenuChoice> {

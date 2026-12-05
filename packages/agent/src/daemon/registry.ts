@@ -24,7 +24,7 @@ export type DaemonToHostMsg =
 export interface HostSocket { send(data: string): void }
 
 export interface RegistryOptions {
-  device: { name: string; workDirs: string[]; allowAnyDir: boolean; linkedDirs?: string[] };
+  device: { name: string; workDirs: string[]; allowAnyDir: boolean };
   notify?: { decision: boolean; done: boolean; error: boolean; doneMinSeconds?: number };
   sendToBrowser: (to: string, msg: AgentMsg) => void | Promise<void>;
   sendPush?: (kind: PushKind, tag: string) => void;

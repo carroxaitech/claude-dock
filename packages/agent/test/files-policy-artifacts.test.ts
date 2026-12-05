@@ -14,16 +14,12 @@ afterAll(() => { try { rmSync(root, { recursive: true, force: true }); } catch {
 describe("R12 路径安全策略与跨目录产物追踪", () => {
   const home = join(root, "home");
   const workDir = join(root, "work");
-  const linkedRw = join(root, "linked-rw");
-  const linkedRo = join(root, "linked-ro");
   const externalDir = join(root, "external");
   const exactHome = join(root, "fake-user-home");
 
   mkdirSync(join(home, "state"), { recursive: true });
   mkdirSync(uploadsDir(home), { recursive: true });
   mkdirSync(workDir, { recursive: true });
-  mkdirSync(linkedRw, { recursive: true });
-  mkdirSync(linkedRo, { recursive: true });
   mkdirSync(externalDir, { recursive: true });
   mkdirSync(join(exactHome, ".ssh"), { recursive: true });
 
@@ -33,10 +29,6 @@ describe("R12 路径安全策略与跨目录产物追踪", () => {
   writeFileSync(upFile, "png");
   const workFile = join(workDir, "readme.md");
   writeFileSync(workFile, "# work");
-  const linkedRwFile = join(linkedRw, "out.md");
-  writeFileSync(linkedRwFile, "# linked rw");
-  const linkedRoFile = join(linkedRo, "ref.md");
-  writeFileSync(linkedRoFile, "# linked ro");
   const extArtifact = join(externalDir, "report.md");
   writeFileSync(extArtifact, "# external artifact");
   const extSibling = join(externalDir, "sibling.png");
@@ -50,10 +42,6 @@ describe("R12 路径安全策略与跨目录产物追踪", () => {
     ...structuredClone(DEFAULT_CONFIG),
     workDirs: [workDir],
     workDirsExact: [exactHome],
-    linkedDirs: [
-      { path: linkedRw, label: "关联可写", readOnly: false },
-      { path: linkedRo, label: "关联只读", readOnly: true },
-    ],
     allowAnyDir: false,
   };
 
@@ -78,19 +66,15 @@ describe("R12 路径安全策略与跨目录产物追踪", () => {
     expect(checkReadAccess(homeDirect, ctx).ok).toBe(true);
   });
 
-  test("关联目录读写权限与外部产物只读白名单正确生效", () => {
+  test("工作目录读写权限与外部产物只读白名单正确生效", () => {
     const ctx = {
       home,
       config: baseCfg,
       artifactFiles: [extArtifact],
       artifactDirs: [externalDir],
     };
-    expect(checkReadAccess(linkedRwFile, ctx).ok).toBe(true);
-    expect(checkWriteAccess(linkedRw, ctx).ok).toBe(true);
-    expect(checkReadAccess(linkedRoFile, ctx).ok).toBe(true);
-    const roWrite = checkWriteAccess(linkedRo, ctx);
-    expect(roWrite.ok).toBe(false);
-    expect(roWrite.code).toBe("read_only");
+    expect(checkReadAccess(workFile, ctx).ok).toBe(true);
+    expect(checkWriteAccess(workDir, ctx).ok).toBe(true);
 
     // 外部产物及其同级文件允许只读，但不允许写入
     expect(checkReadAccess(extArtifact, ctx).ok).toBe(true);
@@ -104,16 +88,14 @@ describe("R12 路径安全策略与跨目录产物追踪", () => {
     expect(checkReadAccess(join(otherDir, "x.txt"), ctx).ok).toBe(false);
   });
 
-  test("ArtifactTracker 准确归类 cwd / linked / external 产物并校验存在性", () => {
+  test("ArtifactTracker 准确归类 cwd / external 产物并校验存在性", () => {
     const tracker = new ArtifactTracker({
       home,
       cwd: workDir,
       sessionId: "s-1",
       sessionTitle: "work · s-1",
-      linkedDirs: [linkedRw],
     });
     tracker.observeToolResult("Write", { file_path: workFile }, { ok: true });
-    tracker.observeToolResult("Edit", { file_path: linkedRwFile }, { ok: true });
     tracker.observeToolResult("Bash", { command: "gen" }, { stdout: `已生成报告：${extArtifact}\n不存在路径：${join(externalDir, "ghost.md")}` });
     // 弱信号不应把已创建的 created 降级为 mentioned
     tracker.observeFinalMessage(`完成，见 ${workFile} 与 ${extSibling}`);
@@ -122,8 +104,6 @@ describe("R12 路径安全策略与跨目录产物追踪", () => {
     const byPath = new Map(list.map((a) => [a.path.toLowerCase(), a]));
     expect(byPath.get(workFile.toLowerCase())?.scope).toBe("cwd");
     expect(byPath.get(workFile.toLowerCase())?.action).toBe("created");
-    expect(byPath.get(linkedRwFile.toLowerCase())?.scope).toBe("linked");
-    expect(byPath.get(linkedRwFile.toLowerCase())?.action).toBe("modified");
     expect(byPath.get(extArtifact.toLowerCase())?.scope).toBe("external");
     expect(byPath.get(extSibling.toLowerCase())?.scope).toBe("external");
     expect(byPath.has(join(externalDir, "ghost.md").toLowerCase())).toBe(false);

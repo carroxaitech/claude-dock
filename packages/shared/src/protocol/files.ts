@@ -21,7 +21,7 @@ export const FILE_LIMITS = {
   MAX_CHUNK_B64_LEN: 384 * 1024,
 } as const;
 
-export const FileRootKindSchema = z.enum(["cwd", "work", "linked", "uploads", "artifact_dir"]);
+export const FileRootKindSchema = z.enum(["cwd", "work", "uploads", "artifact_dir"]);
 export type FileRootKind = z.infer<typeof FileRootKindSchema>;
 
 export const FileRootSchema = z.object({
@@ -48,7 +48,7 @@ export type FileEntry = z.infer<typeof FileEntrySchema>;
 export const ArtifactActionSchema = z.enum(["created", "modified", "mentioned"]);
 export type ArtifactAction = z.infer<typeof ArtifactActionSchema>;
 
-export const ArtifactScopeSchema = z.enum(["cwd", "linked", "external", "uploads"]);
+export const ArtifactScopeSchema = z.enum(["cwd", "external", "uploads"]);
 export type ArtifactScope = z.infer<typeof ArtifactScopeSchema>;
 
 export const ArtifactItemSchema = z.object({

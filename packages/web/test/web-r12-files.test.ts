@@ -12,7 +12,7 @@ describe("R12 Web 产物状态与文件工具函数", () => {
   test("mergeArtifacts 与 applyAgentMsg 按路径去重并按时间倒序排列", () => {
     const a1 = {
       path: "D:\\Work\\a.md", name: "a.md", dir: "D:\\Work", dirLabel: "Work",
-      ext: ".md", size: 100, mtime: 1000, action: "created" as const, scope: "linked" as const, exists: true,
+      ext: ".md", size: 100, mtime: 1000, action: "created" as const, scope: "cwd" as const, exists: true,
     };
     const a2 = {
       path: "D:\\Ext\\b.png", name: "b.png", dir: "D:\\Ext", dirLabel: "Ext",

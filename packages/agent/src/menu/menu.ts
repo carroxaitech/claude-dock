@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { createInterface } from "node:readline";
-import { loadConfig, loadRawConfig, normalizeLinkedDirs, saveConfig, writeAccessUrl } from "../config";
+import { loadConfig, saveConfig, writeAccessUrl } from "../config";
 import { ensureIdentity, rotateIdentity, ensureLocal } from "../identity";
 import { homeDir, identityPath } from "../paths";
 import { APP_VERSION } from "../main-shared";
@@ -16,7 +16,7 @@ export interface MenuIO {
 
 export type MenuAction =
   | { action: "open"; index: number }
-  | { action: "add" } | { action: "linkedDirs" } | { action: "inputPath" } | { action: "continueLast" }
+  | { action: "add" } | { action: "inputPath" } | { action: "continueLast" }
   | { action: "qr" } | { action: "rotate" } | { action: "autostart" }
   | { action: "doctor" } | { action: "channels" } | { action: "exit" } | { action: "noop"; raw: string };
 
@@ -31,7 +31,6 @@ export function parseMenuChoice(raw: string, workDirsCount: number): MenuAction 
   }
   switch (s) {
     case "a": return { action: "add" };
-    case "l": return { action: "linkedDirs" };
     case "p": return { action: "inputPath" };
     case "c": return { action: "continueLast" };
     case "q": return { action: "qr" };
@@ -139,8 +138,8 @@ export async function runMenu(deps: MenuDeps = {}): Promise<number> {
     io.print(`守护进程：${health ? `运行中（${health.pid ?? "?"}）` : "未运行"}  Hub：${hubText}`);
     io.print(`访问链接：${link}（已保存到 state\\access-url.txt）`);
     cfg.workDirs.forEach((d, i) => io.print(`[${i + 1}] 打开会话：${d}`));
-    io.print("[a] 添加常用目录     [l] 关联项目目录     [p] 输入路径打开（受 allowAnyDir 约束）   [c] 继续某目录上次会话");
-    io.print("[q] 显示二维码       [r] 更换访问链接     [s] 开机自启：开/关    [m] 聊天软件    [d] 诊断    [x] 退出");
+    io.print("[a] 添加常用目录     [p] 输入路径打开（受 allowAnyDir 约束）   [c] 继续某目录上次会话");
+    io.print("[m] 绑定应用         [q] 显示二维码       [r] 更换访问链接     [s] 开机自启：开/关    [d] 诊断    [x] 退出");
   };
   // 显示二维码：默认在控制台中临时换字体绘制，扫码后恢复字体、清屏并重新显示菜单（P17）
   const showQr = async (link: string) => {
@@ -173,33 +172,6 @@ export async function runMenu(deps: MenuDeps = {}): Promise<number> {
             cfg.workDirs.push(p.trim());
             saveConfig(home, cfg);
             io.print(`已添加：${p.trim()}（编号 ${cfg.workDirs.length}）`);
-          }
-          break;
-        }
-        case "linkedDirs": {
-          const rawCfg = loadRawConfig(home);
-          const list = normalizeLinkedDirs(rawCfg.linkedDirs);
-          io.print("关联项目目录（手机端文件浏览可见）：");
-          if (list.length === 0) io.print("  （暂无）");
-          else list.forEach((d, i) => io.print(`  [${i + 1}] ${d.label} -> ${d.path}${d.readOnly ? "（只读）" : ""}`));
-          const ans = await io.readLine("输入新目录路径添加，输入 -编号 删除（如 -1），直接回车返回：");
-          const v = ans?.trim() ?? "";
-          if (!v) break;
-          if (/^-\d+$/.test(v)) {
-            const idx = Number(v.slice(1)) - 1;
-            if (idx >= 0 && idx < rawCfg.linkedDirs.length) {
-              const [removed] = rawCfg.linkedDirs.splice(idx, 1);
-              saveConfig(home, rawCfg);
-              cfg.linkedDirs = [...rawCfg.linkedDirs];
-              io.print(`已删除关联目录：${typeof removed === "string" ? removed : removed?.path ?? ""}`);
-            } else {
-              io.print("编号无效");
-            }
-          } else {
-            rawCfg.linkedDirs.push(v);
-            saveConfig(home, rawCfg);
-            cfg.linkedDirs = [...rawCfg.linkedDirs];
-            io.print(`已添加关联目录：${v}`);
           }
           break;
         }

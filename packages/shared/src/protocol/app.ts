@@ -78,7 +78,7 @@ export type BrowserMsg = z.infer<typeof BrowserMsgSchema>;
 export const AgentMsgSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("snapshot"), v: v1,
-    device: z.object({ name: z.string(), workDirs: z.array(z.string()), allowAnyDir: z.boolean(), linkedDirs: z.array(z.string()).optional() }),
+    device: z.object({ name: z.string(), workDirs: z.array(z.string()), allowAnyDir: z.boolean() }),
     sessions: z.array(SessionSummarySchema),
   }),
   z.object({ type: z.literal("session.upsert"), v: v1, session: SessionSummarySchema }),

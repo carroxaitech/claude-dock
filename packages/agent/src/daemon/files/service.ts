@@ -13,7 +13,7 @@ import {
   b64uDecode, b64uEncode, FILE_LIMITS,
   type AgentMsg, type ArtifactItem, type ArtifactScope, type BrowserMsg, type FileEntry, type FileRoot, type SessionSummary,
 } from "@claudedock/shared";
-import { normalizeLinkedDirs, type DockConfig } from "../../config";
+import type { DockConfig } from "../../config";
 import { log } from "../../log";
 import { uploadsDir } from "../../paths";
 import { fileExt, guessMime } from "./mime";
@@ -175,14 +175,6 @@ export class FileService {
       if (isSameOrInside(absPath, cwdReal)) {
         const relDir = relative(cwdReal, dir);
         return { scope: "cwd", dirLabel: relDir ? `./${relDir.replace(/\\/g, "/")}` : "项目根目录" };
-      }
-    }
-    for (const ld of normalizeLinkedDirs(this.opts.getConfig().linkedDirs)) {
-      const ldReal = resolveSafeRealPath(ld.path) ?? normalize(resolve(ld.path));
-      if (isSameOrInside(absPath, ldReal)) {
-        const relDir = relative(ldReal, dir);
-        const rootName = ld.label || basename(ldReal) || ldReal;
-        return { scope: "linked", dirLabel: relDir ? `${rootName}/${relDir.replace(/\\/g, "/")}` : rootName };
       }
     }
     return { scope: "external", dirLabel: basename(dir) || dir };

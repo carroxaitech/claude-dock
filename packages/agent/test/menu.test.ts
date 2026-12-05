@@ -1,6 +1,7 @@
 import { test, expect, afterAll } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { APP_VERSION } from "../src/main-shared";
 import { createLineReader, parseMenuChoice, runMenu, type MenuIO } from "../src/menu/menu";
 import { tmpDir, cleanupDir } from "./util";
 
@@ -47,7 +48,7 @@ test("P11-S4 menu：假 IO 驱动打开会话与退出", async () => {
     qrTextFn: async () => "QR",
   });
   expect(code).toBe(0);
-  expect(printed.join("\n")).toContain("Claude Dock 1.2.0");
+  expect(printed.join("\n")).toContain(`Claude Dock ${APP_VERSION}`);
   expect(printed.join("\n")).toContain("访问链接：");
   expect(opened).toEqual([{ cwd: workDir, cont: false }]);
   expect(printed.some((l) => l.includes("已打开会话"))).toBe(true);

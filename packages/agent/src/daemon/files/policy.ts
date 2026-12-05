@@ -4,13 +4,13 @@
  * - 拒绝 UNC 路径（\\server\share）与 Windows 保留设备名；
  * - 永久屏蔽 claudedock 自身含凭据配置文件与产品 profiles/*.cfg；
  * - 对 workDirsExact（如产品模式的用户主目录）禁止进入 .ssh/.claude/AppData 等敏感子目录；
- * - 统一实现三层读/写授权：本会话产出（含其直接父目录只读） + workDirs/linkedDirs/uploads + allowAnyDir。
+ * - 统一实现三层读/写授权：本会话产出（含其直接父目录只读） + workDirs/uploads + allowAnyDir。
  */
 import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, normalize, resolve, sep } from "node:path";
 import type { FileRoot } from "@claudedock/shared";
-import { normalizeLinkedDirs, type DockConfig, type NormalizedLinkedDir } from "../../config";
+import type { DockConfig } from "../../config";
 import { uploadsDir } from "../../paths";
 import { loadProduct } from "../../product";
 
@@ -147,10 +147,6 @@ function realDirs(list: string[] | undefined): string[] {
   return out;
 }
 
-export function authorizedLinkedDirs(cfg: DockConfig): NormalizedLinkedDir[] {
-  return normalizeLinkedDirs(cfg.linkedDirs);
-}
-
 export function checkReadAccess(rawPath: string, ctx: PolicyContext): PathCheckResult {
   const resolved = resolveSafeRealPath(rawPath);
   if (!resolved) return { ok: false, code: "bad_path", message: "路径无效或不被允许" };
@@ -178,19 +174,13 @@ export function checkReadAccess(rawPath: string, ctx: PolicyContext): PathCheckR
     if (isSamePath(dirname(resolved), r)) return { ok: true, resolved, readOnly: true };
   }
 
-  // 5. 手工配置的关联目录 linkedDirs
-  for (const ld of authorizedLinkedDirs(ctx.config)) {
-    const r = resolveSafeRealPath(ld.path);
-    if (r && isSameOrInside(resolved, r)) return { ok: true, resolved, readOnly: ld.readOnly };
-  }
-
-  // 6. 本会话/近期会话自动捕获的产出文件（精确文件）
+  // 5. 本会话/近期会话自动捕获的产出文件（精确文件）
   for (const f of ctx.artifactFiles ?? []) {
     const rf = resolveSafeRealPath(f);
     if (rf && isSamePath(resolved, rf)) return { ok: true, resolved, readOnly: true };
   }
 
-  // 7. 产出文件所在的直接父目录（允许只读浏览与下载该目录的同级文件，不允许无限递归子目录）
+  // 6. 产出文件所在的直接父目录（允许只读浏览与下载该目录的同级文件，不允许无限递归子目录）
   for (const d of ctx.artifactDirs ?? []) {
     const rd = resolveSafeRealPath(d);
     if (!rd) continue;
@@ -220,14 +210,6 @@ export function checkWriteAccess(rawTargetDir: string, ctx: PolicyContext): Path
     if (isSameOrInside(resolved, r)) return { ok: true, resolved, readOnly: false };
   }
 
-  for (const ld of authorizedLinkedDirs(ctx.config)) {
-    const r = resolveSafeRealPath(ld.path);
-    if (r && isSameOrInside(resolved, r)) {
-      if (ld.readOnly) return { ok: false, code: "read_only", message: "该关联目录已设置为只读，不允许上传写入" };
-      return { ok: true, resolved, readOnly: false };
-    }
-  }
-
   return { ok: false, code: "forbidden", message: "目标目录不在允许上传的范围内" };
 }
 
@@ -255,25 +237,6 @@ export function buildFileRoots(opts: {
       path: opts.currentSession.cwd,
       readOnly: false,
       sessionId: opts.currentSession.sessionId,
-    });
-  }
-
-  const curCwdNorm = opts.currentSession?.cwd ? normKey(opts.currentSession.cwd) : "";
-  const linked = authorizedLinkedDirs(opts.config);
-  // 优先展示绑定到当前工作目录的关联目录，再展示全局关联目录
-  const sortedLinked = [...linked].sort((a, b) => {
-    const aMatch = a.forWorkDir && curCwdNorm && normKey(a.forWorkDir) === curCwdNorm ? 0 : 1;
-    const bMatch = b.forWorkDir && curCwdNorm && normKey(b.forWorkDir) === curCwdNorm ? 0 : 1;
-    return aMatch - bMatch;
-  });
-  for (const ld of sortedLinked) {
-    if (!existsSync(ld.path)) continue;
-    push({
-      id: `linked:${normKey(ld.path)}`,
-      kind: "linked",
-      label: `关联 · ${ld.label}`,
-      path: ld.path,
-      readOnly: ld.readOnly,
     });
   }
 

@@ -50,7 +50,7 @@ function showBindCode(home: string, ui: SetupUI): void {
 
 /** 功能键 m 的完整流程；返回后由调用方提示"按任意键返回" */
 export async function runChannelSetup(home: string, ui: SetupUI): Promise<void> {
-  ui.print("  聊天软件（在 Telegram / 飞书里查看进展、回答 Claude 的提问、发送指令）");
+  ui.print("  绑定应用（在 Telegram / 飞书里查看进展、回答 Claude 的提问、发送指令）");
   for (const l of channelStatusLines(home)) ui.print(l);
   ui.print("  [1] 设置 Telegram 机器人   [2] 设置飞书应用   [3] 获取绑定码   [4] 解除绑定   [回车] 返回");
   const pick = ((await ui.readLine("  请选择: ")) ?? "").trim();
@@ -78,7 +78,7 @@ export async function runChannelSetup(home: string, ui: SetupUI): Promise<void> 
     return;
   }
   if (pick === "3") {
-    if (!CHANNEL_NAMES.some((n) => channelConfigured(home, n))) { ui.print("  还没有设置任何聊天软件，请先选 1 或 2。"); return; }
+    if (!CHANNEL_NAMES.some((n) => channelConfigured(home, n))) { ui.print("  还没有设置任何应用，请先选 1 或 2。"); return; }
     showBindCode(home, ui);
     return;
   }

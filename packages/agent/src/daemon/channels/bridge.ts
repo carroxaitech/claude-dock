@@ -967,7 +967,7 @@ export class ChannelBridge {
       fromAll = true;
     }
     if (list.length === 0) {
-      await this.send({ text: "当前还没有捕获到产出文件。也可以用 /get <绝对路径> 拉取常用目录或关联目录中的文件。" });
+      await this.send({ text: "当前还没有捕获到产出文件。也可以用 /get <绝对路径> 拉取常用目录中的文件。" });
       return;
     }
     const shown = list.slice(0, 10);
@@ -975,7 +975,7 @@ export class ChannelBridge {
     const lines = [fromAll ? "📁 近期产出文件（点击按钮直接发到聊天）：" : `📁 ${this.title(cur!)} 产出文件（点击按钮直接发到聊天）：`];
     const rows: ChatButton[][] = [];
     shown.forEach((a, i) => {
-      const scopeTag = a.scope === "cwd" ? "项目" : a.scope === "linked" ? `关联·${a.dirLabel}` : a.scope === "uploads" ? "上传" : `外部·${a.dirLabel}`;
+      const scopeTag = a.scope === "cwd" ? "项目" : a.scope === "uploads" ? "上传" : `外部·${a.dirLabel}`;
       lines.push(`${i + 1}. ${a.name}（${formatBytes(a.size)} · ${scopeTag}）`);
       rows.push([this.btn(`📥 ${i + 1}. ${a.name}`, { t: "file", path: a.path })]);
     });

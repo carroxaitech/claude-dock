@@ -1,7 +1,7 @@
 import { basename } from "node:path";
 import type { BrowserMsg, SessionState, SessionSummary } from "@claudedock/shared";
 import { resolveClaude } from "../claude-path";
-import { loadConfig, normalizeLinkedDirs, type DockConfig } from "../config";
+import { loadConfig, type DockConfig } from "../config";
 import { ensureDaemon } from "../daemon/daemon";
 import { ensureLocal } from "../identity";
 import { initLog, log } from "../log";
@@ -156,7 +156,6 @@ export async function startSessionHost(args: SessionArgs & { home?: string }): P
     cwd: args.cwd,
     sessionId: args.hostId,
     sessionTitle: sessionTitle(args.cwd, args.hostId),
-    linkedDirs: normalizeLinkedDirs(cfg.linkedDirs).map((d) => d.path),
     onChange: (changed) => {
       if (changed.length) linkRef?.sendArtifacts(changed, false, artifacts.all());
     },
