@@ -6,10 +6,10 @@ function cli(args: string[]) {
   const r = Bun.spawnSync([process.execPath, main, ...args]);
   return { code: r.exitCode, out: new TextDecoder().decode(r.stdout).trim(), err: new TextDecoder().decode(r.stderr).trim() };
 }
-test("--version 输出 1.3.8", () => {
+test("--version 输出 1.3.9", () => {
   const r = cli(["--version"]);
   expect(r.code).toBe(0);
-  expect(r.out).toBe("1.3.8");
+  expect(r.out).toBe("1.3.9");
 });
 test("未知命令退出码 2 并输出帮助", () => {
   const r = cli(["nope-cmd"]);

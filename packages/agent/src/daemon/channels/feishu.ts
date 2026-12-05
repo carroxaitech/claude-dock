@@ -214,7 +214,6 @@ export class FeishuTransport implements ChatTransport {
     this.ack(f, startedAt, null);
     if (eventType === "im.message.receive_v1") this.onMessage(body);
     else if (eventType === "im.chat.access_event.bot_p2p_chat_entered_v1") this.onChatEntered(body);
-    else if (eventType === "application.bot.menu_v6") this.onBotMenu(body);
   }
 
   /** ack：原帧（SeqID、LogID、service、method 不变）+ biz_rt 头，负载为响应 JSON；data 为响应内容的 base64 */
@@ -239,17 +238,6 @@ export class FeishuTransport implements ChatTransport {
     const userId = String(ev.operator_id?.open_id ?? ev.operator_id?.user_id ?? "");
     if (!chatId || !userId) return;
     this.onEvent?.({ kind: "chat_entered", chatId, userId });
-  }
-
-  /** 飞书机器人底部自定义菜单点击事件（application.bot.menu_v6）：event_key 通用映射为 /命令 */
-  private onBotMenu(body: Record<string, any>): void {
-    if (this.dedup(String(body.header?.event_id ?? ""))) return;
-    const ev = body.event ?? {};
-    const userId = String(ev.operator?.operator_id?.open_id ?? ev.operator?.operator_id?.user_id ?? "");
-    const rawKey = String(ev.event_key ?? "").trim();
-    if (!userId || !rawKey) return;
-    const text = rawKey.startsWith("/") ? rawKey : `/${rawKey}`;
-    this.onEvent?.({ kind: "text", chatId: "", userId, text });
   }
 
   private onMessage(body: Record<string, any>): void {

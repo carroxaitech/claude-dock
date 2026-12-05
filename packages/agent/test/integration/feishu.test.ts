@@ -73,10 +73,6 @@ function fakeFeishu() {
       schema: "2.0", header: { event_id: `ev-${++evN}`, event_type: "card.action.trigger" },
       event: { operator: { open_id: user }, action: { value: { d }, tag: "button" }, context: { open_message_id: messageId, open_chat_id: chat } },
     }, { type }),
-    menu: (user: string, eventKey: string) => sendFrames({
-      schema: "2.0", header: { event_id: `ev-${++evN}`, event_type: "application.bot.menu_v6" },
-      event: { operator: { operator_id: { open_id: user } }, event_key: eventKey },
-    }),
     stop: () => server.stop(true),
   };
 }
@@ -174,9 +170,6 @@ test("P19-S9 提问卡片：按钮回调（类型头为 card 也处理）→ 卡
   await stack.phone.request({ type: "decision.respond", v: 1, reqId: "fs-web", sessionId: sid, decisionId: open.decision.decisionId, answer: { action: "allow" } }, 15000);
   const pmid = msgIdOf(fake, pcard);
   await waitFor(() => fake.api.some((c) => c.method === "PATCH" && c.path.endsWith(`/${pmid}`) && textOf(c).includes("已允许（手机网页）")), 20000);
-  // 机器人底部自定义菜单（application.bot.menu_v6）点击 event_key="list" 触发会话列表
-  fake.menu(OWNER, "list");
-  await waitPost(fake, OWNER_CHAT, (t) => t.includes("会话列表"));
   const logs = join(stack.home, "state", "logs");
   for (const f of existsSync(logs) ? readdirSync(logs) : []) {
     const t = readFileSync(join(logs, f), "utf8");
