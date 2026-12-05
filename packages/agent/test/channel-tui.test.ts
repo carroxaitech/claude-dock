@@ -8,6 +8,7 @@ import { feishuCard } from "../src/daemon/channels/feishu";
 import { createBindCode, consumeBindCode } from "../src/daemon/channels/store";
 import { formatTgBody, TELEGRAM_BOT_COMMANDS } from "../src/daemon/channels/telegram";
 import { extractExitSummary, formatScreenSnapshot, screenReturnedToBaseline, screensDifferMeaningfully } from "../src/daemon/channels/tui";
+import { ScreenModel } from "../src/session/screen-model";
 import type { ChatEvent, ChatMessage, ChatTransport } from "../src/daemon/channels/types";
 
 class FakeTransport implements ChatTransport {
@@ -130,6 +131,28 @@ describe("tui 屏幕清洗与渲染辅助", () => {
     expect(out).not.toContain("─".repeat(40));
     expect(out).not.toContain("\n\n\n");
     expect(out.startsWith("Select model")).toBe(true);
+  });
+
+  test("超长全屏列表（如顶部有选中指示符）不盲目切掉顶部，并自动识别 ANSI 反色高亮行", async () => {
+    const longList = [
+      "Resume Session",
+      "Search: ",
+      "❯ 1. Today Session",
+      ...Array.from({ length: 50 }, (_, i) => `  ${i + 2}. Older Session ${i + 2}`),
+      "Esc to cancel",
+    ].join("\n");
+    const out = formatScreenSnapshot(longList, { maxLines: 20 });
+    expect(out).toContain("Resume Session");
+    expect(out).toContain("❯ 1. Today Session");
+
+    // 终端仅靠 ANSI 反色高亮选中行（无 ❯ 符号）时，snapshotText 自动补 ▸ 指示符
+    const sm = new ScreenModel(60, 10, false);
+    sm.push("Header\r\n  Item 1\r\n\x1b[7m  Item 2 Selected\x1b[0m\r\n  Item 3\r\n");
+    await sm.flush();
+    const snap = sm.snapshotText();
+    expect(snap).toContain("▸ Item 2 Selected");
+    expect(snap).not.toContain("▸ Item 1");
+    sm.dispose();
   });
 
   test("判断退出弹窗与提取结果提示行", () => {

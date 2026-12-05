@@ -113,6 +113,47 @@ export class ScreenModel {
     } catch { return ""; }
   }
 
+  /**
+   * 供 IM 通用 TUI 卡片使用的只读屏幕快照：
+   * 若某行在终端里靠反色或独立背景色高亮（无 ❯ 符号），自动在行首补一个 "▸ "，
+   * 使仅靠颜色标示选中项的任意终端界面在纯文本聊天里也能清晰看到当前光标位置。
+   */
+  snapshotText(): string {
+    try {
+      const buf = this.term.buffer.active;
+      const rowsInfo: Array<{ text: string; highlighted: boolean }> = [];
+      let highlightedCount = 0;
+      for (let r = 0; r < this.term.rows; r++) {
+        const line = buf.getLine(buf.baseY + r);
+        const text = line ? line.translateToString(true) : "";
+        let nonSpace = 0;
+        let styled = 0;
+        if (line && text.trim().length > 0) {
+          for (let c = 0; c < this.term.cols; c++) {
+            const cell = line.getCell(c);
+            if (!cell || cell.getWidth() === 0) continue;
+            const ch = cell.getChars();
+            if (!ch || ch === " ") continue;
+            nonSpace++;
+            if (cell.isInverse() || !cell.isBgDefault()) styled++;
+          }
+        }
+        const highlighted = nonSpace > 0 && styled / nonSpace >= 0.6;
+        if (highlighted) highlightedCount++;
+        rowsInfo.push({ text, highlighted });
+      }
+      // 只有少数行（如 1~4 行选中条/标签页）有反色/背景高亮时才加指示符，避免整屏带背景色时每行都加
+      const markHighlight = highlightedCount > 0 && highlightedCount <= 4;
+      return rowsInfo.map(({ text, highlighted }) => {
+        if (!markHighlight || !highlighted) return text;
+        if (/^\s*[❯▸▶>●]/.test(text)) return text;
+        return `▸ ${text.replace(/^\s{0,2}/, "")}`;
+      }).join("\n");
+    } catch {
+      return this.visibleText();
+    }
+  }
+
   private mouseService(): MouseService | null {
     const terminal = this.term as unknown as { _core?: { coreMouseService?: MouseService } };
     const mouse = terminal?._core?.coreMouseService;

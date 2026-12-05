@@ -212,7 +212,7 @@ export async function startSessionHost(args: SessionArgs & { home?: string }): P
           v: 1,
           reqId: msg.reqId,
           sessionId: args.hostId,
-          text: screenRef.visibleText(),
+          text: screenRef.snapshotText(),
           cols: screenRef.cols,
           rows: screenRef.rows,
           altBuffer: screenRef.isAlternateBuffer,

@@ -5,7 +5,9 @@
  * - 判断按 Esc / 回车后界面是否已回到命令前的基线状态（用于自动收尾卡片）。
  */
 
-const LONG_RULE_RE = /([─━═\-_=┄┈╌╍]{16,})/g;
+const LONG_RULE_RE = /([─━═\-_=┄┈╌╍⎯—―－]{16,})/g;
+const PURE_RULE_RE = /^[─━═\-_=┄┈╌╍⎯—―－\s]+$/;
+const POINTER_LINE_RE = /^\s*[❯▸▶]/;
 
 /** 规范化终端可见文本，去掉行尾空格与无意义首尾空行 */
 export function normalizeScreenLines(raw: string): string[] {
@@ -72,18 +74,17 @@ export function extractExitSummary(baselineRaw: string, currentRaw: string, open
   return fresh.join("\n");
 }
 
-const PURE_RULE_RE = /^[─━═\-_=┄┈╌╍\s]+$/;
-
-/** 将终端可见纯文本格式化为适合 TG / 飞书展示的紧凑片段 */
+/** 将终端可见纯文本格式化为适合 TG / 飞书展示的紧凑片段（自动保留当前选中行与标题，绝不盲目截掉顶部） */
 export function formatScreenSnapshot(
   raw: string,
   opts: { baseline?: string; maxLines?: number; maxChars?: number } = {},
 ): string {
-  const maxLines = opts.maxLines ?? 30;
-  const maxChars = opts.maxChars ?? 2200;
+  const maxLines = opts.maxLines ?? 45;
+  const maxChars = opts.maxChars ?? 2600;
   let lines = normalizeScreenLines(raw).map(compactDecorations);
 
-  // 若给了基线：无论总行数是否超过 maxLines，都先裁掉顶部完全未变的旧历史/Logo，让弹出的 TUI 面板置顶直出
+  // 若给了基线：裁掉顶部完全未变的旧历史/Logo，让弹出的 TUI 面板置顶直出
+  let trimmedPrefix = false;
   if (opts.baseline !== undefined) {
     const baseLines = normalizeScreenLines(opts.baseline).map(compactDecorations);
     let firstDiff = 0;
@@ -91,6 +92,7 @@ export function formatScreenSnapshot(
     while (firstDiff < minLen && baseLines[firstDiff] === lines[firstDiff]) firstDiff++;
     if (firstDiff > 0 && firstDiff < lines.length) {
       lines = lines.slice(firstDiff);
+      trimmedPrefix = true;
     }
   }
 
@@ -117,13 +119,30 @@ export function formatScreenSnapshot(
   while (lines.length > 0 && (lines[lines.length - 1] === "" || PURE_RULE_RE.test(lines[lines.length - 1]!))) lines.pop();
 
   if (lines.length > maxLines) {
-    lines = lines.slice(-maxLines);
+    const ptrIdx = lines.findIndex((l) => POINTER_LINE_RE.test(l));
+    if (ptrIdx >= 0) {
+      // 以当前选中指示行（❯ / ▸ / ▶）为中心窗口，优先保住顶部标题和当前项
+      const start = Math.max(0, Math.min(ptrIdx - 6, lines.length - maxLines));
+      lines = lines.slice(start, start + maxLines);
+    } else if (!trimmedPrefix) {
+      // 全屏 TUI（整屏替换，如长列表）：优先保住顶部内容与底部快捷键提示，不盲目切掉顶部
+      const headCount = Math.max(4, maxLines - 3);
+      lines = [...lines.slice(0, headCount), "…", ...lines.slice(-2)];
+    } else {
+      lines = lines.slice(-maxLines);
+    }
   }
 
   let out = lines.join("\n");
   if (!out) return "(终端屏幕为空)";
   if (out.length > maxChars) {
-    out = `…\n${out.slice(-(maxChars - 2))}`;
+    // 字符超限时同样尽量保住开头与选中区域
+    const ptrIdx = lines.findIndex((l) => POINTER_LINE_RE.test(l));
+    if (ptrIdx >= 0 && ptrIdx < lines.length / 2) {
+      out = `${out.slice(0, maxChars - 2)}\n…`;
+    } else {
+      out = `…\n${out.slice(-(maxChars - 2))}`;
+    }
   }
   return out;
 }
