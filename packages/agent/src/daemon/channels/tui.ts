@@ -72,7 +72,9 @@ export function extractExitSummary(baselineRaw: string, currentRaw: string, open
   return fresh.join("\n");
 }
 
-/** 将终端可见纯文本格式化为适合 TG / 飞书等宽代码块展示的片段 */
+const PURE_RULE_RE = /^[─━═\-_=┄┈╌╍\s]+$/;
+
+/** 将终端可见纯文本格式化为适合 TG / 飞书展示的紧凑片段 */
 export function formatScreenSnapshot(
   raw: string,
   opts: { baseline?: string; maxLines?: number; maxChars?: number } = {},
@@ -81,38 +83,42 @@ export function formatScreenSnapshot(
   const maxChars = opts.maxChars ?? 2200;
   let lines = normalizeScreenLines(raw).map(compactDecorations);
 
-  // 合并连续多空行
-  const collapsed: string[] = [];
-  let blankRun = 0;
-  for (const line of lines) {
-    if (line === "") {
-      blankRun++;
-      if (blankRun <= 1) collapsed.push("");
-    } else {
-      blankRun = 0;
-      collapsed.push(line);
-    }
-  }
-  lines = collapsed;
-
-  // 若给了基线且总行数较多，优先从首个变化行开始截取（确保弹窗置顶可见）
-  if (opts.baseline !== undefined && lines.length > maxLines) {
+  // 若给了基线：无论总行数是否超过 maxLines，都先裁掉顶部完全未变的旧历史/Logo，让弹出的 TUI 面板置顶直出
+  if (opts.baseline !== undefined) {
     const baseLines = normalizeScreenLines(opts.baseline).map(compactDecorations);
     let firstDiff = 0;
     const minLen = Math.min(baseLines.length, lines.length);
     while (firstDiff < minLen && baseLines[firstDiff] === lines[firstDiff]) firstDiff++;
-    if (firstDiff > 0 && lines.length - firstDiff <= maxLines) {
-      lines = lines.slice(Math.max(0, firstDiff - 1));
-    } else {
-      lines = lines.slice(-maxLines);
+    if (firstDiff > 0 && firstDiff < lines.length) {
+      lines = lines.slice(firstDiff);
     }
-  } else if (lines.length > maxLines) {
-    lines = lines.slice(-maxLines);
   }
 
-  // 再清一次首尾空行
-  while (lines.length > 0 && lines[0] === "") lines.shift();
-  while (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+  // 合并连续多空行，并把连续多条纯装饰横线压成 1 条
+  const collapsed: string[] = [];
+  let blankRun = 0;
+  let prevWasRule = false;
+  for (const line of lines) {
+    if (line === "") {
+      blankRun++;
+      if (blankRun <= 1 && collapsed.length > 0) collapsed.push("");
+      continue;
+    }
+    const isRule = PURE_RULE_RE.test(line);
+    if (isRule && prevWasRule) continue;
+    blankRun = 0;
+    prevWasRule = isRule;
+    collapsed.push(line);
+  }
+  lines = collapsed;
+
+  // 去掉首尾的纯装饰横线和空行
+  while (lines.length > 0 && (lines[0] === "" || PURE_RULE_RE.test(lines[0]!))) lines.shift();
+  while (lines.length > 0 && (lines[lines.length - 1] === "" || PURE_RULE_RE.test(lines[lines.length - 1]!))) lines.pop();
+
+  if (lines.length > maxLines) {
+    lines = lines.slice(-maxLines);
+  }
 
   let out = lines.join("\n");
   if (!out) return "(终端屏幕为空)";

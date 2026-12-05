@@ -106,10 +106,12 @@ function setup(initialScreen: string) {
 }
 
 describe("tui 屏幕清洗与渲染辅助", () => {
-  test("缩短超长分隔线、压缩空行并保留变化区域", () => {
-    const base = "旧历史 1\n旧历史 2\n❯ ";
+  test("裁掉未变前缀、合并重复横线、压缩空行并保留变化区域", () => {
+    const base = "Claude Code v2.1\n旧历史 1\n❯ ";
     const opened = [
-      "",
+      "Claude Code v2.1",
+      "旧历史 1",
+      "─".repeat(80),
       "─".repeat(80),
       "Select model",
       "❯ 1. yy-claude",
@@ -123,10 +125,11 @@ describe("tui 屏幕清洗与渲染辅助", () => {
     ].join("\n");
     expect(screensDifferMeaningfully(base, opened)).toBe(true);
     const out = formatScreenSnapshot(opened, { baseline: base });
-    expect(out).toContain("─".repeat(24));
+    expect(out).not.toContain("Claude Code v2.1");
+    expect(out).not.toContain("旧历史 1");
     expect(out).not.toContain("─".repeat(40));
     expect(out).not.toContain("\n\n\n");
-    expect(out).toContain("Select model");
+    expect(out.startsWith("Select model")).toBe(true);
   });
 
   test("判断退出弹窗与提取结果提示行", () => {
@@ -138,11 +141,24 @@ describe("tui 屏幕清洗与渲染辅助", () => {
     expect(extractExitSummary(base, after, opened)).toBe("Set model to yy-claude-pro");
   });
 
-  test("飞书卡片与 Telegram 等宽代码块安全转义", () => {
-    const card = feishuCard({ text: "标题", codeBlock: "a ``` b\n1 < 2" });
+  test("飞书卡片 plain_text 不折叠且多按钮走 column_set 横向并排；Telegram 等宽代码块安全转义", () => {
+    const card = feishuCard({
+      text: "标题",
+      codeBlock: "line 1\nline 2",
+      buttons: [
+        [{ text: "⬆", data: "1" }, { text: "⬇", data: "2" }, { text: "⬅", data: "3" }, { text: "➡", data: "4" }],
+        [{ text: "单按钮", data: "5" }],
+      ],
+    });
     const elements = card.elements as Array<Record<string, unknown>>;
-    expect(elements[1]?.tag).toBe("markdown");
-    expect(String(elements[1]?.content)).toContain("a ''' b");
+    expect(elements[1]?.tag).toBe("hr");
+    expect(elements[2]?.tag).toBe("div");
+    expect((elements[2]?.text as { tag: string; content: string }).tag).toBe("plain_text");
+    expect(elements[3]?.tag).toBe("hr");
+    expect(elements[4]?.tag).toBe("column_set");
+    expect(elements[4]?.flex_mode).toBe("none");
+    expect((elements[4]?.columns as unknown[]).length).toBe(4);
+    expect(elements[5]?.tag).toBe("action");
 
     const tg = formatTgBody({ text: "A & B", codeBlock: "1 < 2 > 0" });
     expect(tg.parse_mode).toBe("HTML");
@@ -168,7 +184,7 @@ describe("ChannelBridge 通用 TUI 斜杠命令卡片", () => {
     const card1 = h.tr.sent[0]!;
     expect(card1.msg.text).toContain("/future-cmd");
     expect(card1.msg.codeBlock).toContain("Option A");
-    expect((card1.msg.buttons ?? []).flat().map((b) => b.text)).toEqual(["⬆", "⬇", "⬅", "➡", "Tab", "⏎ 确认", "⎋ Esc", "🔄 刷新"]);
+    expect((card1.msg.buttons ?? []).flat().map((b) => b.text)).toEqual(["⬆", "⬇", "⬅", "➡", "Tab", "确认", "Esc", "刷新"]);
 
     // 点下箭头 → 发送 down 按键并原地编辑同一条消息
     h.setScreen(moved);
@@ -180,7 +196,7 @@ describe("ChannelBridge 通用 TUI 斜杠命令卡片", () => {
 
     // 点确认 → 发送 enter，画面回到基线时自动收尾卡片并展示结果提示
     h.setScreen(done);
-    h.clickBtn(h.tr.edits[0]!.msg, "⏎ 确认", card1.id);
+    h.clickBtn(h.tr.edits[0]!.msg, "确认", card1.id);
     await Bun.sleep(90);
     expect(h.toDaemon.some((m) => m.type === "input.keys" && m.keys[0] === "enter")).toBe(true);
     const lastEdit = h.tr.edits.at(-1)!;
@@ -251,7 +267,7 @@ describe("ChannelBridge 通用 TUI 斜杠命令卡片", () => {
     expect(h.tr.sent.length).toBe(1);
     expect(h.tr.sent[0]!.msg.codeBlock).toContain("Usage: 42%");
 
-    h.clickBtn(h.tr.sent[0]!.msg, "⎋ Esc", h.tr.sent[0]!.id);
+    h.clickBtn(h.tr.sent[0]!.msg, "Esc", h.tr.sent[0]!.id);
     await Bun.sleep(80);
     expect(h.tr.edits.at(-1)?.msg.text).toContain("已退出终端界面");
     expect(h.tr.edits.at(-1)?.msg.buttons).toBeUndefined();

@@ -31,15 +31,40 @@ interface PendingCard { frame: PbFrame; timer: ReturnType<typeof setTimeout>; st
 const te = new TextEncoder();
 const td = new TextDecoder();
 
-/** 消息卡片（v1 结构）：一段纯文本 + 可选等宽代码块 + 每行一组按钮；update_multi 让卡片可以通过接口改写 */
+/** 消息卡片（v1 结构）：
+ * - codeBlock 不使用 ``` 代码块（飞书移动端会把代码块强制折叠到 5 行），改用分割线 + plain_text 全量直出；
+ * - 多按钮行（>=2 个按钮）使用 column_set + flex_mode="none" 在移动端强制横向并排，避免竖向拉满整屏；
+ * - update_multi 让卡片可以通过 PATCH 接口原地刷新。
+ */
 export function feishuCard(m: ChatMessage): Record<string, unknown> {
   const elements: Record<string, unknown>[] = [{ tag: "div", text: { tag: "plain_text", content: m.text || " " } }];
   if (m.codeBlock !== undefined) {
-    const safe = (m.codeBlock || " ").replace(/```/g, "'''");
-    elements.push({ tag: "markdown", content: `\`\`\`\n${safe}\n\`\`\`` });
+    elements.push({ tag: "hr" });
+    elements.push({ tag: "div", text: { tag: "plain_text", content: m.codeBlock || " " } });
+    if (m.buttons?.length) elements.push({ tag: "hr" });
   }
   for (const row of m.buttons ?? []) {
-    elements.push({ tag: "action", actions: row.map((b) => ({ tag: "button", text: { tag: "plain_text", content: b.text }, type: "default", value: { d: b.data } })) });
+    if (row.length >= 2) {
+      elements.push({
+        tag: "column_set",
+        flex_mode: "none",
+        horizontal_spacing: "small",
+        columns: row.map((b) => ({
+          tag: "column",
+          width: "weighted",
+          weight: 1,
+          elements: [
+            {
+              tag: "action",
+              actions: [{ tag: "button", text: { tag: "plain_text", content: b.text }, type: "default", value: { d: b.data } }],
+            },
+          ],
+        })),
+      });
+    } else if (row.length === 1) {
+      const b = row[0]!;
+      elements.push({ tag: "action", actions: [{ tag: "button", text: { tag: "plain_text", content: b.text }, type: "default", value: { d: b.data } }] });
+    }
   }
   return { config: { wide_screen_mode: true, update_multi: true }, elements };
 }

@@ -753,7 +753,7 @@ export class ChannelBridge {
     };
     const buttons: ChatButton[][] = [
       [mk("⬆", "up"), mk("⬇", "down"), mk("⬅", "left"), mk("➡", "right")],
-      [mk("Tab", "tab"), mk("⏎ 确认", "enter"), mk("⎋ Esc", "esc"), mk("🔄 刷新", "refresh")],
+      [mk("Tab", "tab"), mk("确认", "enter"), mk("Esc", "esc"), mk("刷新", "refresh")],
     ];
     const head = `🖥 ${this.title(tc.sessionId)} · ${cut(tc.command, 32)}\n按钮操控界面 · 发 >文字 可在界面内输入 · 直接发消息自动退出`;
     const codeBlock = formatScreenSnapshot(tc.lastScreen, tc.manual ? {} : { baseline: tc.baseline });
