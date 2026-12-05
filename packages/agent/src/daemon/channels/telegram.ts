@@ -53,6 +53,18 @@ const TG_MAX_SEND_BYTES = 50 * 1024 * 1024;
 const TG_MAX_RECV_BYTES = 20 * 1024 * 1024;
 const TG_MAX_PHOTO_BYTES = 10 * 1024 * 1024;
 
+/** 启动时通过 setMyCommands 注册到 Telegram 原生菜单与 / 补全列表 */
+export const TELEGRAM_BOT_COMMANDS = [
+  { command: "list", description: "查看并切换会话" },
+  { command: "new", description: "在常用目录新建会话" },
+  { command: "files", description: "查看并拉取产出文件" },
+  { command: "get", description: "按序号或路径拉取文件" },
+  { command: "screen", description: "查看并操控终端界面" },
+  { command: "esc", description: "打断会话或退出弹窗" },
+  { command: "menu", description: "打开快捷命令面板" },
+  { command: "help", description: "查看命令说明" },
+] as const;
+
 export class TelegramTransport implements ChatTransport {
   readonly name = "telegram" as const;
   readonly maxText = 4096;
@@ -124,7 +136,13 @@ export class TelegramTransport implements ChatTransport {
   start(onEvent: (e: ChatEvent) => void): void {
     if (this.running) return;
     this.running = true;
+    void this.registerCommands();
     void this.loop(onEvent);
+  }
+  private async registerCommands(): Promise<void> {
+    try {
+      await this.call("setMyCommands", { commands: TELEGRAM_BOT_COMMANDS }, { timeoutMs: 10000 });
+    } catch { /* 忽略测试 mock 或网络异常，不影响主循环 */ }
   }
   stop(): void {
     this.running = false;

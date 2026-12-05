@@ -57,11 +57,10 @@ export async function runUpdateMenu(home: string, ui: SetupUI, deps: UpdateDeps 
   ui.print("  正在检查最新版本…");
   const res = await checkForUpdates(home, deps);
 
-  const fmtTrack = (label: string, t: { repo: string; current: string; latest?: string; hasUpdate: boolean; via?: "hub" | "mirror" | "github"; error?: string; asset?: { name: string; size?: number } }) => {
-    const viaTag = t.via === "hub" ? " · 经 Hub 中转" : t.via === "mirror" ? " · 经镜像" : "";
+  const fmtTrack = (label: string, t: { repo: string; current: string; latest?: string; hasUpdate: boolean; error?: string; asset?: { name: string; size?: number } }) => {
     if (t.error) return `  ${label}（${t.repo}）：检查失败（${t.error}）`;
-    if (t.hasUpdate && t.latest) return `  ${label}（${t.repo}）：${t.current} -> ${t.latest}  [可更新 ${shortAssetLabel(t.asset as never)}${viaTag}]`;
-    return `  ${label}（${t.repo}）：${t.current}（已是最新${viaTag}）`;
+    if (t.hasUpdate && t.latest) return `  ${label}（${t.repo}）：${t.current} -> ${t.latest}  [可更新 ${shortAssetLabel(t.asset as never)}]`;
+    return `  ${label}（${t.repo}）：${t.current}（已是最新）`;
   };
 
   ui.print(fmtTrack("核心引擎", res.core));
@@ -70,7 +69,7 @@ export async function runUpdateMenu(home: string, ui: SetupUI, deps: UpdateDeps 
   const canCore = res.core.hasUpdate && Boolean(res.core.asset && res.core.latest);
   const canProd = Boolean(res.product?.hasUpdate && res.product.asset && res.product.latest);
   if (!canCore && !canProd) {
-    ui.print("  当前无需更新（用户配置文件如 profiles/*.cfg 与 data/config.json 在更新时永远不会被覆盖）。");
+    ui.print("  已是最新版本。");
     return;
   }
 

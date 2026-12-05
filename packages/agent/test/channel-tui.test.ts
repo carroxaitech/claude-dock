@@ -6,7 +6,7 @@ import type { BrowserMsg, SessionSummary } from "@claudedock/shared";
 import { ChannelBridge } from "../src/daemon/channels/bridge";
 import { feishuCard } from "../src/daemon/channels/feishu";
 import { createBindCode, consumeBindCode } from "../src/daemon/channels/store";
-import { formatTgBody } from "../src/daemon/channels/telegram";
+import { formatTgBody, TELEGRAM_BOT_COMMANDS } from "../src/daemon/channels/telegram";
 import { extractExitSummary, formatScreenSnapshot, screenReturnedToBaseline, screensDifferMeaningfully } from "../src/daemon/channels/tui";
 import type { ChatEvent, ChatMessage, ChatTransport } from "../src/daemon/channels/types";
 
@@ -272,6 +272,31 @@ describe("ChannelBridge 通用 TUI 斜杠命令卡片", () => {
     await Bun.sleep(80);
     expect(h.tr.edits.at(-1)?.msg.text).toContain("已退出终端界面");
     expect(h.tr.edits.at(-1)?.msg.buttons).toBeUndefined();
+    h.bridge.stop();
+  });
+
+  test("进窗展示自定义 / 命令面板（防刷屏）且支持快捷按钮点击；Telegram 导出原生命令清单", async () => {
+    expect(TELEGRAM_BOT_COMMANDS.map((c) => c.command)).toEqual(["list", "new", "files", "get", "screen", "esc", "menu", "help"]);
+
+    const h = setup("Ready\n❯ ");
+    // 首次进入飞书（无待补历史）：自动展示一次自定义 / 命令面板与快捷按钮
+    h.tr.emit({ kind: "chat_entered", chatId: "c1", userId: "u1" });
+    await Bun.sleep(50);
+    expect(h.tr.sent.length).toBe(1);
+    expect(h.tr.sent[0]!.msg.text).toContain("/list");
+    expect(h.tr.sent[0]!.msg.text).toContain("/screen");
+    expect((h.tr.sent[0]!.msg.buttons ?? []).flat().map((b) => b.text)).toEqual(["会话", "新建", "文件", "终端", "打断", "帮助"]);
+
+    // 紧接着再次进窗：不刷屏
+    h.tr.emit({ kind: "chat_entered", chatId: "c1", userId: "u1" });
+    await Bun.sleep(40);
+    expect(h.tr.sent.length).toBe(1);
+
+    // 点击快捷按钮「会话」直接拉出会话列表
+    h.clickBtn(h.tr.sent[0]!.msg, "会话", h.tr.sent[0]!.id);
+    await Bun.sleep(50);
+    expect(h.tr.sent.length).toBe(2);
+    expect(h.tr.sent[1]!.msg.text).toContain("会话列表");
     h.bridge.stop();
   });
 });

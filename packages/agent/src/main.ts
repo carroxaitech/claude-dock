@@ -143,10 +143,9 @@ export async function run(argv: string[]): Promise<number> {
       const home = homeDir();
       const mirror = typeof flags.mirror === "string" ? flags.mirror : undefined;
       const res = await checkForUpdates(home, { ...(mirror !== undefined ? { mirror } : {}) });
-      const show = (label: string, t: { repo: string; current: string; latest?: string; hasUpdate: boolean; via?: "hub" | "mirror" | "github"; error?: string }) => {
-        const viaTag = t.via === "hub" ? "（经 Hub 中转）" : t.via === "mirror" ? "（经镜像）" : "";
+      const show = (label: string, t: { repo: string; current: string; latest?: string; hasUpdate: boolean; error?: string }) => {
         if (t.error) console.log(`${label}（${t.repo}）：检查失败 — ${t.error}`);
-        else console.log(`${label}（${t.repo}）：当前 ${t.current}，最新 ${t.latest ?? t.current}${t.hasUpdate ? " [可更新]" : " [已是最新]"}${viaTag}`);
+        else console.log(`${label}（${t.repo}）：当前 ${t.current}，最新 ${t.latest ?? t.current}${t.hasUpdate ? " [可更新]" : " [已是最新]"}`);
       };
       show("核心引擎", res.core);
       if (res.product) show("产品配置", res.product);

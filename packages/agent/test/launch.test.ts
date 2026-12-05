@@ -70,7 +70,7 @@ test("P19-S5 默认高亮上次目录：标题四行、★、回车打开并保�
   const r = await run(f, [ENTER]);
   expect(r.code).toBe(0);
   expect(r.calls.ensure).toBe(1);
-  expect(r.out).toContain("yy-agent-launcher\n  端点: https://newapi.example.test\n  默认模型: yy-claude（/model 可切换预置模型，列表见 templates/claudecode.tpl.json）\n  手机: Hub 已连接 · 开机自启 关");
+  expect(r.out).toContain("yy-agent-launcher\n  端点: https://newapi.example.test\n  默认模型: yy-claude\n  手机: Hub 已连接 · 开机自启 关");
   expect(r.out).toContain("请选择工作目录   (↑/↓ 回车；或数字回车；0/Esc 退出)");
   expect(r.out).toContain(`> [3] ★ ${b}`);
   expect(r.out).toContain("[1]   Agent 默认（不指定路径）");

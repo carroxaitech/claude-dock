@@ -389,18 +389,16 @@ async function downloadAssetBytes(
   fetchFn: typeof fetch,
   timeoutMs: number,
   proxyOpt?: { url?: string; fromWinReg: boolean },
-  onProgress?: (msg: string) => void,
 ): Promise<Uint8Array> {
   if (!mirror && info.hubRelay) {
     const relayUrl = hubAssetUrlFromGitHub(info.hubRelay.baseUrl, assetUrl);
     if (relayUrl) {
       try {
-        onProgress?.("通过 Hub 中转拉取更新包…");
         return await fetchBytesWithTimeout(relayUrl, fetchFn, timeoutMs, undefined, {
           authorization: `Bearer ${info.hubRelay.token}`,
         });
       } catch {
-        onProgress?.("Hub 中转不可用，自动回退直连 GitHub…");
+        // 中转不可用时静默回退直连 GitHub
       }
     }
   }
@@ -422,7 +420,7 @@ export async function applyCoreUpdate(
     : (deps.proxy ? { url: deps.proxy, fromWinReg: false } : resolveUpdateProxy());
 
   deps.onProgress?.(`正在下载核心 ${targetVersion}（${asset.name}）…`);
-  const zipBytes = await downloadAssetBytes(asset.url, info, mirror, fetchFn, deps.timeoutMs ?? 180_000, proxyOpt, deps.onProgress);
+  const zipBytes = await downloadAssetBytes(asset.url, info, mirror, fetchFn, deps.timeoutMs ?? 180_000, proxyOpt);
   const actualSha = sha256Hex(zipBytes);
   if (actualSha.toLowerCase() !== asset.sha256.trim().toLowerCase()) {
     throw new Error(`核心包 SHA-256 校验失败（期望 ${asset.sha256.slice(0, 12)}，实际 ${actualSha.slice(0, 12)}）`);
@@ -501,7 +499,7 @@ export async function applyProductUpdate(
     : (deps.proxy ? { url: deps.proxy, fromWinReg: false } : resolveUpdateProxy());
 
   deps.onProgress?.(`正在下载产品配置 ${targetVersion}（${asset.name}）…`);
-  const zipBytes = await downloadAssetBytes(asset.url, info, mirror, fetchFn, deps.timeoutMs ?? 90_000, proxyOpt, deps.onProgress);
+  const zipBytes = await downloadAssetBytes(asset.url, info, mirror, fetchFn, deps.timeoutMs ?? 90_000, proxyOpt);
   const actualSha = sha256Hex(zipBytes);
   if (actualSha.toLowerCase() !== asset.sha256.trim().toLowerCase()) {
     throw new Error(`产品包 SHA-256 校验失败（期望 ${asset.sha256.slice(0, 12)}，实际 ${actualSha.slice(0, 12)}）`);

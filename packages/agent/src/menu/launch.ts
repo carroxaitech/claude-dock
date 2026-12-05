@@ -68,11 +68,10 @@ export function markIndex(entries: Entry[], last: string): number {
 
 /** 标题区（原版三行 + 手机状态行） */
 export function headerLines(lp: LoadedProduct, url: string, model: string, phone: string, updateBanner = ""): string[] {
-  const tpl = lp.product.profile?.template ?? "templates/claudecode.tpl.json";
   return [
     color(C.cyan, lp.product.name),
     `  端点: ${url}`,
-    `  默认模型: ${model}（/model 可切换预置模型，列表见 ${tpl}）`,
+    `  默认模型: ${model}`,
     color(C.gray, `  手机: ${phone}`),
     ...(updateBanner ? [color(C.yellow, `  更新: ${updateBanner}`)] : []),
   ];

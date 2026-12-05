@@ -27,6 +27,8 @@ export interface BridgeOptions {
   progressIntervalMs?: number;
   /** 飞书进入会话自动补历史的防抖间隔（默认 3000 ms） */
   catchupDebounceMs?: number;
+  /** 飞书空会话进窗自动展示快捷命令面板的冷却间隔（默认 10 分钟） */
+  welcomeCooldownMs?: number;
   /** 通用斜杠命令观察终端变化的轮询间隔（默认 450 ms） */
   tuiPollMs?: number;
   /** 通用斜杠命令最长等待终端稳定的时长（默认 2200 ms） */
@@ -40,10 +42,13 @@ export interface BridgeOptions {
 
 type TuiKeyAction = "up" | "down" | "left" | "right" | "tab" | "enter" | "esc" | "refresh";
 
+type QuickCmd = "list" | "new" | "files" | "screen" | "esc" | "help";
+
 type ButtonAction =
   | { t: "session"; sessionId: string }
   | { t: "open"; cwd: string }
   | { t: "file"; path: string }
+  | { t: "cmd"; cmd: QuickCmd }
   | { t: "tui_key"; sessionId: string; key: TuiKeyAction }
   | { t: "opt"; decisionId: string; qi: number; label: string }
   | { t: "submit"; decisionId: string }
@@ -64,7 +69,7 @@ const ACK_TEXT: Record<string, string> = {
   pc_typing: "电脑上正在输入，过几秒再发", busy: "Claude 还在启动，稍后再发", not_found: "会话不存在或已结束",
   decision_closed: "这个选择已经处理过了", bad_cwd: "目录不在常用目录里或不存在", launch_failed: "打开会话失败",
 };
-const MY_COMMANDS = new Set(["/start", "/help", "/list", "/new", "/esc", "/stop", "/files", "/f", "/get", "/screen", "/tui"]);
+const MY_COMMANDS = new Set(["/start", "/help", "/menu", "/list", "/new", "/esc", "/stop", "/files", "/f", "/get", "/screen", "/tui"]);
 
 const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 /** 按最大长度切分（尽量在换行处切） */
@@ -104,6 +109,7 @@ export class ChannelBridge {
   private activeToolsSilent = new Map<string, { lines: Map<string, string>; toolCount: number; turnStart: number }>();
   private deferredDecisions = new Map<string, { sessionId: string; decision: Decision }>();
   private lastCatchupAt = 0;
+  private welcomeShownAt = 0;
   private pendingReq = new Map<string, { kind: "open" | "input" | "respond" | "keys" | "snapshot" }>();
   private pendingSnapshots = new Map<string, { resolve: (text: string | null) => void; timer: ReturnType<typeof setTimeout> }>();
   private activeTui = new Map<string, TuiCard>();
@@ -540,7 +546,7 @@ export class ChannelBridge {
     }
     const cmd = text.split(/\s+/)[0]!.replace(/@\S+$/, "").toLowerCase();
     if (MY_COMMANDS.has(cmd)) {
-      if (cmd === "/start" || cmd === "/help") await this.send({ text: this.helpText() });
+      if (cmd === "/start" || cmd === "/help" || cmd === "/menu") await this.sendCommandMenu();
       else if (cmd === "/list") await this.sendList();
       else if (cmd === "/new") await this.sendNew();
       else if (cmd === "/files" || cmd === "/f") await this.sendFilesList();
@@ -586,14 +592,24 @@ export class ChannelBridge {
     return false;
   }
 
-  /** 飞书用户点开机器人单聊窗口：有新进展则自动补齐最近 3 轮历史并接管该会话，无新进展则保持安静 */
+  /** 飞书用户点开机器人单聊窗口：有新进展自动补齐最近 3 轮；首次进窗或无活跃会话且过冷却时展示快捷命令面板，平时不刷屏 */
   private async onChatEntered(): Promise<void> {
     const debounce = this.o.catchupDebounceMs ?? 3000;
     const now = this.now();
     if (now - this.lastCatchupAt < debounce) return;
     const candidates = [...this.sessions.keys()].filter((sid) => this.sessionHasPendingCatchup(sid));
-    if (candidates.length === 0) return;
+    if (candidates.length === 0) {
+      const cooldown = this.o.welcomeCooldownMs ?? 10 * 60 * 1000;
+      const shouldShowMenu = this.welcomeShownAt === 0 || (this.sessions.size === 0 && now - this.welcomeShownAt >= cooldown);
+      if (shouldShowMenu) {
+        this.lastCatchupAt = now;
+        this.welcomeShownAt = now;
+        await this.sendCommandMenu();
+      }
+      return;
+    }
     this.lastCatchupAt = now;
+    this.welcomeShownAt = now;
     const primary = (this.current && candidates.includes(this.current))
       ? this.current
       : candidates.sort((a, b) => (this.lastActivityAt.get(b) ?? 0) - (this.lastActivityAt.get(a) ?? 0))[0]!;
@@ -692,16 +708,22 @@ export class ChannelBridge {
   private helpText(): string {
     return [
       `${this.o.productName ?? "Claude Dock"} · ${this.o.deviceName()}`,
-      "/list   查看会话，点按钮切换当前会话",
+      "/list   查看并切换会话",
       "/new    在常用目录新建会话",
-      "/files  查看本次产出文件，点按钮直接发到聊天（简写 /f）",
+      "/files  查看并拉取产出文件（简写 /f）",
       "/get    按序号或绝对路径拉取文件（如 /get 1）",
       "/screen 查看并操控当前终端界面（简写 /tui）",
-      "/esc    打断当前会话（相当于按 Esc）",
-      "直接发文字：作为当前会话的输入；回复某条消息，则发给那条消息所属的会话。",
-      "直接发图片或文件：自动保存到 PC 的 uploads 目录并交给当前会话的 Claude 分析处理。",
-      "Claude 的任意斜杠命令（如 /model、/usage、/status、/resume 等）直接发送即可，弹出界面会自动转为可交互终端卡片。",
+      "/esc    打断当前会话或退出弹窗",
+      "/menu   打开快捷命令面板",
+      "直接发文字/图片/文件交给当前会话；Claude 原生 / 命令（如 /model、/usage 等）直接发送即可。",
     ].join("\n");
+  }
+  private async sendCommandMenu(): Promise<void> {
+    const buttons: ChatButton[][] = [
+      [this.btn("会话", { t: "cmd", cmd: "list" }), this.btn("新建", { t: "cmd", cmd: "new" }), this.btn("文件", { t: "cmd", cmd: "files" })],
+      [this.btn("终端", { t: "cmd", cmd: "screen" }), this.btn("打断", { t: "cmd", cmd: "esc" }), this.btn("帮助", { t: "cmd", cmd: "help" })],
+    ];
+    await this.send({ text: this.helpText(), buttons });
   }
   private async sendList(): Promise<void> {
     if (this.sessions.size === 0) { await this.send({ text: "当前没有会话。发送 /new 新建一个。" }); return; }
@@ -1046,6 +1068,25 @@ export class ChannelBridge {
     if (a.t === "file") {
       await this.o.transport.ackButton(e.callbackId, "正在发送文件…");
       await this.sendFileByPath(a.path);
+      return;
+    }
+    if (a.t === "cmd") {
+      await this.o.transport.ackButton(e.callbackId);
+      if (a.cmd === "list") await this.sendList();
+      else if (a.cmd === "new") await this.sendNew();
+      else if (a.cmd === "files") await this.sendFilesList();
+      else if (a.cmd === "screen") {
+        const target = this.resolveCurrent();
+        if (!target) { await this.send({ text: this.sessions.size === 0 ? "当前没有会话。发送 /new 新建一个。" : "有多个会话，请先发送 /list 选择当前会话。" }); return; }
+        this.activateSession(target);
+        const snap = await this.requestSnapshot(target);
+        if (snap === null) { await this.send({ text: `⚠️ 无法获取 ${this.title(target)} 的终端画面，请稍后重试。` }, target); return; }
+        await this.openOrUpdateTuiCard(target, "/screen", snap, snap, true);
+      } else if (a.cmd === "esc") {
+        await this.sendEsc(e);
+      } else {
+        await this.sendCommandMenu();
+      }
       return;
     }
     if (a.t === "tui_key") {
