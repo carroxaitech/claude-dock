@@ -126,8 +126,8 @@ test("双轨自更新：独立检查核心与产品、SHA-256 校验拦截、热
   });
 
   const coreManifest = {
-    schema: 1, kind: "core", version: "1.3.1",
-    assets: { core: { name: "claudedock-core-v1.3.1-win-x64.zip", url: "https://dl.test/core.zip", size: newCoreZip.byteLength, sha256: sha(newCoreZip) } },
+    schema: 1, kind: "core", version: "9.1.0",
+    assets: { core: { name: "claudedock-core-v9.1.0-win-x64.zip", url: "https://dl.test/core.zip", size: newCoreZip.byteLength, sha256: sha(newCoreZip) } },
   };
   const prodManifest = {
     schema: 1, kind: "product", version: "1.3.2",
@@ -145,17 +145,17 @@ test("双轨自更新：独立检查核心与产品、SHA-256 校验拦截、热
 
   const check = await checkForUpdates(home, { fetchFn: mockFetch });
   expect(check.core.hasUpdate).toBe(true);
-  expect(check.core.latest).toBe("1.3.1");
+  expect(check.core.latest).toBe("9.1.0");
   expect(check.product?.hasUpdate).toBe(true);
   expect(check.product?.latest).toBe("1.3.2");
 
   // 错误哈希必须拒绝，不改磁盘
-  await expect(applyCoreUpdate(home, "1.3.1", { ...coreManifest.assets.core, sha256: "0".repeat(64) }, { fetchFn: mockFetch })).rejects.toThrow("SHA-256");
+  await expect(applyCoreUpdate(home, "9.1.0", { ...coreManifest.assets.core, sha256: "0".repeat(64) }, { fetchFn: mockFetch })).rejects.toThrow("SHA-256");
   expect(readFileSync(join(root, "core", "yy-agent.exe"), "utf8")).toBe("OLD-EXE-BINARY");
 
   // 正常核心更新
   let stopped = 0; let started = 0;
-  const coreRes = await applyCoreUpdate(home, "1.3.1", coreManifest.assets.core, {
+  const coreRes = await applyCoreUpdate(home, "9.1.0", coreManifest.assets.core, {
     fetchFn: mockFetch,
     stopDaemonFn: async () => { stopped++; },
     startDaemonFn: async () => { started++; },
@@ -164,7 +164,7 @@ test("双轨自更新：独立检查核心与产品、SHA-256 校验拦截、热
   expect(started).toBe(1);
   expect(readFileSync(join(root, "core", "yy-agent.exe"), "utf8")).toBe("NEW-CORE-1.3.1");
   expect(readFileSync(join(coreRes.backupDir, "yy-agent.exe"), "utf8")).toBe("OLD-EXE-BINARY");
-  expect(readFileSync(join(root, "core", "CORE_VERSION.txt"), "utf8")).toContain("core 1.3.1");
+  expect(readFileSync(join(root, "core", "CORE_VERSION.txt"), "utf8")).toContain("core 9.1.0");
   expect(readFileSync(join(root, "core", "terminal", "wt.exe"), "utf8")).toBe("PORTABLE-WT-KEEP");
 
   // 正常产品配置更新

@@ -51,6 +51,7 @@ export class ScreenModel {
   get rows(): number { return this.curRows; }
   get applicationCursorKeys(): boolean { try { return this.term.modes.applicationCursorKeysMode; } catch { return false; } }
   get bracketedPaste(): boolean { try { return this.term.modes.bracketedPasteMode; } catch { return false; } }
+  get isAlternateBuffer(): boolean { try { return this.term.buffer.active.type === "alternate"; } catch { return false; } }
 
   push(data: string): void {
     if (!this.available) return;

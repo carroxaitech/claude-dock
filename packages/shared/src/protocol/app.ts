@@ -68,6 +68,8 @@ export const BrowserMsgSchema = z.discriminatedUnion("type", [
     deltaLines: z.number().int().min(-60).max(60).refine((x) => x !== 0, { message: "deltaLines 不能为 0" }),
   }),
   z.object({ type: z.literal("terminal.refresh"), v: v1, sessionId: id }),
+  /** 只读抓取当前终端可见纯文本（不缩放 PC 窗口，供 IM 通用 TUI 交互卡片使用） */
+  z.object({ type: z.literal("terminal.snapshot"), v: v1, reqId: id, sessionId: id }),
   z.object({ type: z.literal("block.full"), v: v1, reqId: id, sessionId: id, blockId: id }),
   ...FileBrowserMsgSchemas,
 ]);
@@ -92,6 +94,7 @@ export const AgentMsgSchema = z.discriminatedUnion("type", [
   }),
   TerminalFrameSchema.extend({ v: v1 }),
   z.object({ type: z.literal("terminal.status"), v: v1, sessionId: id, open: z.boolean(), narrow: z.boolean(), cols: z.number().int(), rows: z.number().int() }),
+  z.object({ type: z.literal("terminal.snapshot.result"), v: v1, reqId: id, sessionId: id, text: z.string(), cols: z.number().int(), rows: z.number().int(), altBuffer: z.boolean() }),
   z.object({ type: z.literal("block.full.result"), v: v1, sessionId: id, blockId: id, content: z.string(), truncated: z.boolean() }),
   z.object({
     type: z.literal("ack"), v: v1, reqId: id, ok: z.boolean(),

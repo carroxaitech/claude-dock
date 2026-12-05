@@ -5,7 +5,14 @@ export const CHANNEL_NAMES: readonly ChannelName[] = ["telegram", "feishu"];
 export const CHANNEL_LABEL: Record<ChannelName, string> = { telegram: "Telegram", feishu: "飞书" };
 
 export interface ChatButton { text: string; data: string }
-export interface ChatMessage { text: string; buttons?: ChatButton[][]; /** 静默发送（Telegram disable_notification，不响铃不弹窗） */ silent?: boolean }
+export interface ChatMessage {
+  text: string;
+  /** 可选等宽代码块内容（供终端 TUI 画面按等宽对齐渲染） */
+  codeBlock?: string;
+  buttons?: ChatButton[][];
+  /** 静默发送（Telegram disable_notification，不响铃不弹窗） */
+  silent?: boolean;
+}
 
 export interface ChatFileAttachment {
   name: string;

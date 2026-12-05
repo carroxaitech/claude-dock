@@ -31,9 +31,13 @@ interface PendingCard { frame: PbFrame; timer: ReturnType<typeof setTimeout>; st
 const te = new TextEncoder();
 const td = new TextDecoder();
 
-/** 消息卡片（v1 结构）：一段纯文本 + 每行一组按钮；update_multi 让卡片可以通过接口改写 */
+/** 消息卡片（v1 结构）：一段纯文本 + 可选等宽代码块 + 每行一组按钮；update_multi 让卡片可以通过接口改写 */
 export function feishuCard(m: ChatMessage): Record<string, unknown> {
   const elements: Record<string, unknown>[] = [{ tag: "div", text: { tag: "plain_text", content: m.text || " " } }];
+  if (m.codeBlock !== undefined) {
+    const safe = (m.codeBlock || " ").replace(/```/g, "'''");
+    elements.push({ tag: "markdown", content: `\`\`\`\n${safe}\n\`\`\`` });
+  }
   for (const row of m.buttons ?? []) {
     elements.push({ tag: "action", actions: row.map((b) => ({ tag: "button", text: { tag: "plain_text", content: b.text }, type: "default", value: { d: b.data } })) });
   }

@@ -200,6 +200,26 @@ export async function startSessionHost(args: SessionArgs & { home?: string }): P
     if (msg.type === "terminal.open") { void terminalRef?.open(from, msg.cols, msg.rows); return; }
     if (msg.type === "terminal.close") { terminalRef?.close(from); return; }
     if (msg.type === "terminal.refresh") { void terminalRef?.refresh(from); return; }
+    if (msg.type === "terminal.snapshot") {
+      void (async () => {
+        if (!screenRef) {
+          linkRef?.sendOut(from, { type: "ack", v: 1, reqId: msg.reqId, ok: false, code: "not_found" });
+          return;
+        }
+        await screenRef.flush();
+        linkRef?.sendOut(from, {
+          type: "terminal.snapshot.result",
+          v: 1,
+          reqId: msg.reqId,
+          sessionId: args.hostId,
+          text: screenRef.visibleText(),
+          cols: screenRef.cols,
+          rows: screenRef.rows,
+          altBuffer: screenRef.isAlternateBuffer,
+        });
+      })();
+      return;
+    }
     if (msg.type === "terminal.scroll") {
       void (async () => {
         const r = terminalRef ? await terminalRef.scroll(from, msg.epoch, msg.deltaLines) : { ok: false, code: "not_found" };

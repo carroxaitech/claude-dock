@@ -11,6 +11,7 @@ import type { FileService } from "../files/service";
 import { formatBytes, formatUploadPrompt, type UploadedFileRef } from "../files/uploads";
 import type { SessionInputSource } from "../registry";
 import { consumeBindCode, loadChannelsState, type ChannelBinding } from "./store";
+import { extractExitSummary, formatScreenSnapshot, screenReturnedToBaseline, screensDifferMeaningfully } from "./tui";
 import { CHANNEL_LABEL, type ChannelName, type ChatButton, type ChatEvent, type ChatMessage, type ChatTransport } from "./types";
 
 export interface BridgeOptions {
@@ -26,18 +27,30 @@ export interface BridgeOptions {
   progressIntervalMs?: number;
   /** 飞书进入会话自动补历史的防抖间隔（默认 3000 ms） */
   catchupDebounceMs?: number;
+  /** 通用斜杠命令观察终端变化的轮询间隔（默认 450 ms） */
+  tuiPollMs?: number;
+  /** 通用斜杠命令最长等待终端稳定的时长（默认 2200 ms） */
+  tuiMaxWaitMs?: number;
+  /** 终端卡片按键后等待重绘的时长（默认 350 ms） */
+  tuiKeyDelayMs?: number;
+  /** 终端卡片打开时收到普通文字自动发 Esc 后的等待时长（默认 250 ms） */
+  tuiAutoEscDelayMs?: number;
   now?: () => number;
 }
+
+type TuiKeyAction = "up" | "down" | "left" | "right" | "tab" | "enter" | "esc" | "refresh";
 
 type ButtonAction =
   | { t: "session"; sessionId: string }
   | { t: "open"; cwd: string }
   | { t: "file"; path: string }
+  | { t: "tui_key"; sessionId: string; key: TuiKeyAction }
   | { t: "opt"; decisionId: string; qi: number; label: string }
   | { t: "submit"; decisionId: string }
   | { t: "answer"; decisionId: string; answer: DecisionAnswer };
 
 interface Card { sessionId: string; decision: Decision; messageId: string | null; text: string; picked: Map<number, Set<string>>; closed: boolean; answeredHere: boolean; buttonIds: string[] }
+interface TuiCard { sessionId: string; command: string; messageId: string | null; baseline: string; openedScreen: string; lastScreen: string; manual: boolean; buttonIds: string[]; busy: boolean }
 interface Progress { messageId: string | null; lines: Map<string, string>; toolCount: number; turnStart: number; lastEdit: number; timer: ReturnType<typeof setTimeout> | null; sending: boolean; dirty: boolean }
 interface MissedEntry { id: string; kind: "user" | "assistant" | "command" | "notice"; text: string; ts: number }
 const MAX_CATCHUP_ROUNDS = 3;
@@ -51,7 +64,7 @@ const ACK_TEXT: Record<string, string> = {
   pc_typing: "电脑上正在输入，过几秒再发", busy: "Claude 还在启动，稍后再发", not_found: "会话不存在或已结束",
   decision_closed: "这个选择已经处理过了", bad_cwd: "目录不在常用目录里或不存在", launch_failed: "打开会话失败",
 };
-const MY_COMMANDS = new Set(["/start", "/help", "/list", "/new", "/esc", "/stop", "/files", "/f", "/get"]);
+const MY_COMMANDS = new Set(["/start", "/help", "/list", "/new", "/esc", "/stop", "/files", "/f", "/get", "/screen", "/tui"]);
 
 const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 /** 按最大长度切分（尽量在换行处切） */
@@ -91,7 +104,10 @@ export class ChannelBridge {
   private activeToolsSilent = new Map<string, { lines: Map<string, string>; toolCount: number; turnStart: number }>();
   private deferredDecisions = new Map<string, { sessionId: string; decision: Decision }>();
   private lastCatchupAt = 0;
-  private pendingReq = new Map<string, { kind: "open" | "input" | "respond" | "keys" }>();
+  private pendingReq = new Map<string, { kind: "open" | "input" | "respond" | "keys" | "snapshot" }>();
+  private pendingSnapshots = new Map<string, { resolve: (text: string | null) => void; timer: ReturnType<typeof setTimeout> }>();
+  private activeTui = new Map<string, TuiCard>();
+  private slashWatch = new Map<string, { hit: boolean }>();
   private unboundNotified = new Set<string>();
   private queue: Promise<unknown> = Promise.resolve();
   private stopped = false;
@@ -137,6 +153,10 @@ export class ChannelBridge {
   stop(): void {
     this.stopped = true;
     for (const p of this.progress.values()) if (p.timer) clearTimeout(p.timer);
+    for (const s of this.pendingSnapshots.values()) { clearTimeout(s.timer); s.resolve(null); }
+    this.pendingSnapshots.clear();
+    this.activeTui.clear();
+    this.slashWatch.clear();
     this.o.transport.stop();
   }
   private hello(): void { void this.o.sendToDaemon(this.browserId, { type: "hello", v: 1, known: {} }); }
@@ -169,7 +189,7 @@ export class ChannelBridge {
     this.buttons.set(id, action);
     return { text: cut(text, 60), data: id };
   }
-  private req(kind: "open" | "input" | "respond" | "keys"): string {
+  private req(kind: "open" | "input" | "respond" | "keys" | "snapshot"): string {
     const id = `${this.browserId}-${++this.reqSeq}`;
     this.pendingReq.set(id, { kind });
     return id;
@@ -206,6 +226,12 @@ export class ChannelBridge {
           this.lastPromptText.delete(sid);
           this.lastActivityAt.delete(sid);
           this.sessionSource.delete(sid);
+          const tc = this.activeTui.get(sid);
+          if (tc) {
+            for (const bid of tc.buttonIds) this.buttons.delete(bid);
+            this.activeTui.delete(sid);
+          }
+          this.slashWatch.delete(sid);
           for (const [did, def] of this.deferredDecisions.entries()) if (def.sessionId === sid) this.deferredDecisions.delete(did);
           if (this.current === sid) this.current = null;
           if (wasActive) {
@@ -231,6 +257,16 @@ export class ChannelBridge {
           this.deferredDecisions.delete(msg.decisionId);
           void this.closeCard(msg.decisionId, msg.outcome, msg.by);
           break;
+        case "terminal.snapshot.result": {
+          const p = this.pendingSnapshots.get(msg.reqId);
+          if (p) {
+            this.pendingSnapshots.delete(msg.reqId);
+            this.pendingReq.delete(msg.reqId);
+            clearTimeout(p.timer);
+            p.resolve(msg.text);
+          }
+          break;
+        }
         case "ack": this.onAck(msg); break;
         default: break;
       }
@@ -253,6 +289,8 @@ export class ChannelBridge {
           this.recordMissed(sid, { id: b.id, kind: "user", text: b.text, ts: b.ts || this.now() });
         }
       } else if (b.kind === "tool") {
+        const w = this.slashWatch.get(sid);
+        if (w) w.hit = true;
         const icon = b.status === "running" ? "▶" : b.status === "ok" ? "✓" : b.status === "denied" ? "⛔" : "✗";
         const line = `${icon} ${b.name}：${cut(b.title || b.inputPreview, 70)}`;
         this.lastActivityAt.set(sid, this.now());
@@ -265,6 +303,8 @@ export class ChannelBridge {
           s.lines.set(b.id, line);
         }
       } else if (b.kind === "assistant" && b.final && !this.posted.has(`${sid}:${b.id}`)) {
+        const w = this.slashWatch.get(sid);
+        if (w) w.hit = true;
         this.lastActivityAt.set(sid, this.now());
         if (active) {
           this.posted.add(`${sid}:${b.id}`);
@@ -293,6 +333,8 @@ export class ChannelBridge {
           void this.send({ text: `⚠️ ${this.title(sid)}：${cut(b.text, 1000)}`, silent: true }, sid);
         }
       } else if (b.kind === "command" && b.output && !this.posted.has(`${sid}:${b.id}`)) {
+        const w = this.slashWatch.get(sid);
+        if (w) w.hit = true;
         this.lastActivityAt.set(sid, this.now());
         const cmdText = `/${b.name}${b.args ? ` ${b.args}` : ""}\n${b.output}`;
         if (active) {
@@ -318,6 +360,13 @@ export class ChannelBridge {
     this.lastPhase.set(sid, st.phase);
     const s = this.sessions.get(sid);
     if (s) s.state = st;
+    if (st.phase === "thinking" || st.phase === "tool" || st.phase === "compacting" || st.phase === "waiting_decision") {
+      const w = this.slashWatch.get(sid);
+      if (w) w.hit = true;
+      if (this.activeTui.has(sid) && st.phase !== "waiting_decision") {
+        void this.closeTuiCard(sid, "会话已继续执行");
+      }
+    }
     if (st.phase === "idle" && prev && prev !== "idle" && prev !== "starting") {
       this.activeToolsSilent.delete(sid);
       void this.finishProgress(sid);
@@ -434,6 +483,14 @@ export class ChannelBridge {
   }
 
   private onAck(msg: Extract<AgentMsg, { type: "ack" }>): void {
+    const snap = this.pendingSnapshots.get(msg.reqId);
+    if (snap) {
+      this.pendingSnapshots.delete(msg.reqId);
+      this.pendingReq.delete(msg.reqId);
+      clearTimeout(snap.timer);
+      snap.resolve(null);
+      return;
+    }
     const p = this.pendingReq.get(msg.reqId);
     if (!p) return;
     this.pendingReq.delete(msg.reqId);
@@ -441,6 +498,7 @@ export class ChannelBridge {
       if (p.kind === "open" && msg.sessionId) this.activateSession(msg.sessionId);
       return;
     }
+    if (p.kind === "snapshot") return;
     const why = ACK_TEXT[msg.code ?? ""] ?? msg.code ?? "未知错误";
     void this.send({ text: `⚠️ ${p.kind === "open" ? "新建会话失败" : p.kind === "respond" ? "提交选择失败" : "发送失败"}：${why}${msg.message && p.kind === "open" ? `（${cut(msg.message, 300)}）` : ""}` });
   }
@@ -487,15 +545,34 @@ export class ChannelBridge {
       else if (cmd === "/new") await this.sendNew();
       else if (cmd === "/files" || cmd === "/f") await this.sendFilesList();
       else if (cmd === "/get") await this.handleGetCommand(text.slice(text.indexOf(cmd) + cmd.length).trim());
+      else if (cmd === "/screen" || cmd === "/tui") await this.handleManualScreen(e);
       else await this.sendEsc(e);
       return;
     }
-    // 其他文字（包括 /model、/usage 等 Claude 的斜杠命令）作为会话输入
+    // 其他文字（包括任意 Claude 原生斜杠命令与自定义 Skill）作为会话输入
     const target = (e.replyTo && this.msgSession.get(e.replyTo)) || this.resolveCurrent();
     if (!target) { await this.send({ text: this.sessions.size === 0 ? "当前没有会话。发送 /new 新建一个。" : "有多个会话，请先发送 /list 选择当前会话（或回复某个会话的消息）。" }); return; }
     this.activateSession(target);
     // 用户直接在新聊天端发起新一轮提问时，清掉旧的未补发缓存，避免随后切屏再重复回放
     this.missed.delete(target);
+
+    // 方案 A：若该会话当前有未关闭的 TUI 卡片：
+    // - 以 ">" 开头：视为在 TUI 界面内输入搜索/筛选文字，不退界面并自动刷新卡片；
+    // - 其余普通对话或新的 "/" 命令：自动先发 Esc 退出残留 TUI 面板，再继续执行，防止卡在弹窗里。
+    if (this.activeTui.has(target)) {
+      if (text.startsWith(">")) {
+        await this.handleTuiInlineType(target, text.slice(1));
+        return;
+      }
+      await this.autoDismissTuiBeforeInput(target);
+    }
+
+    // 通用 "/" 命令管线（不硬编码任何 Claude 命令名）：自动探测是否弹出了 TUI 交互界面
+    if (text.startsWith("/")) {
+      void this.handleSlashCommand(target, text);
+      return;
+    }
+
     void this.o.sendToDaemon(this.browserId, { type: "input.text", v: 1, reqId: this.req("input"), sessionId: target, text: text.slice(0, 20000), submit: true });
   }
 
@@ -619,10 +696,11 @@ export class ChannelBridge {
       "/new    在常用目录新建会话",
       "/files  查看本次产出文件，点按钮直接发到聊天（简写 /f）",
       "/get    按序号或绝对路径拉取文件（如 /get 1）",
+      "/screen 查看并操控当前终端界面（简写 /tui）",
       "/esc    打断当前会话（相当于按 Esc）",
       "直接发文字：作为当前会话的输入；回复某条消息，则发给那条消息所属的会话。",
       "直接发图片或文件：自动保存到 PC 的 uploads 目录并交给当前会话的 Claude 分析处理。",
-      "Claude 的斜杠命令（如 /model、/usage）直接发送即可。",
+      "Claude 的任意斜杠命令（如 /model、/usage、/status、/resume 等）直接发送即可，弹出界面会自动转为可交互终端卡片。",
     ].join("\n");
   }
   private async sendList(): Promise<void> {
@@ -636,11 +714,189 @@ export class ChannelBridge {
     const rows = this.workDirs.map((d) => [this.btn(d.length > 50 ? `…${d.slice(-49)}` : d, { t: "open", cwd: d })]);
     await this.send({ text: "选择目录新建会话：", buttons: rows });
   }
-  private async sendEsc(_e: ChatEvent): Promise<void> {
-    const target = this.resolveCurrent();
+  private async sendEsc(e: ChatEvent): Promise<void> {
+    const replyTo = e.kind === "text" ? e.replyTo : undefined;
+    const target = (replyTo && this.msgSession.get(replyTo)) || this.resolveCurrent();
     if (!target) { await this.send({ text: "没有可以打断的会话。" }); return; }
+    if (this.activeTui.has(target)) {
+      await this.handleTuiKey(target, "esc");
+      return;
+    }
     void this.o.sendToDaemon(this.browserId, { type: "input.keys", v: 1, reqId: this.req("keys"), sessionId: target, keys: ["esc"] });
     await this.send({ text: `已向 ${this.title(target)} 发送 Esc。` }, target);
+  }
+
+  // ---------------- 通用终端 TUI 交互卡片（不硬编码任何 Claude 命令） ----------------
+  private requestSnapshot(sid: string, timeoutMs = 1500): Promise<string | null> {
+    if (this.stopped || !this.sessions.has(sid)) return Promise.resolve(null);
+    return new Promise<string | null>((resolve) => {
+      const reqId = this.req("snapshot");
+      const timer = setTimeout(() => {
+        if (this.pendingSnapshots.delete(reqId)) {
+          this.pendingReq.delete(reqId);
+          resolve(null);
+        }
+      }, timeoutMs);
+      (timer as unknown as { unref?: () => void }).unref?.();
+      this.pendingSnapshots.set(reqId, { resolve, timer });
+      void this.o.sendToDaemon(this.browserId, { type: "terminal.snapshot", v: 1, reqId, sessionId: sid });
+    });
+  }
+
+  private tuiCardMessage(tc: TuiCard): ChatMessage {
+    for (const id of tc.buttonIds) this.buttons.delete(id);
+    tc.buttonIds = [];
+    const mk = (text: string, key: TuiKeyAction) => {
+      const b = this.btn(text, { t: "tui_key", sessionId: tc.sessionId, key });
+      tc.buttonIds.push(b.data);
+      return b;
+    };
+    const buttons: ChatButton[][] = [
+      [mk("⬆", "up"), mk("⬇", "down"), mk("⬅", "left"), mk("➡", "right")],
+      [mk("Tab", "tab"), mk("⏎ 确认", "enter"), mk("⎋ Esc", "esc"), mk("🔄 刷新", "refresh")],
+    ];
+    const head = `🖥 ${this.title(tc.sessionId)} · ${cut(tc.command, 32)}\n按钮操控界面 · 发 >文字 可在界面内输入 · 直接发消息自动退出`;
+    const codeBlock = formatScreenSnapshot(tc.lastScreen, tc.manual ? {} : { baseline: tc.baseline });
+    return { text: head, codeBlock, buttons };
+  }
+
+  private async openOrUpdateTuiCard(sid: string, command: string, baseline: string, currentScreen: string, manual = false): Promise<void> {
+    if (this.stopped || !this.binding()) return;
+    let tc = this.activeTui.get(sid);
+    if (tc) {
+      tc.command = command;
+      tc.lastScreen = currentScreen;
+      if (manual) tc.manual = true;
+      if (tc.messageId) {
+        await this.edit(tc.messageId, this.tuiCardMessage(tc));
+        return;
+      }
+    }
+    tc = { sessionId: sid, command, messageId: null, baseline, openedScreen: currentScreen, lastScreen: currentScreen, manual, buttonIds: [], busy: false };
+    this.activeTui.set(sid, tc);
+    tc.messageId = await this.send(this.tuiCardMessage(tc), sid);
+  }
+
+  private async closeTuiCard(sid: string, reason: string, finalScreen?: string): Promise<void> {
+    const tc = this.activeTui.get(sid);
+    if (!tc) return;
+    this.activeTui.delete(sid);
+    for (const id of tc.buttonIds) this.buttons.delete(id);
+    tc.buttonIds = [];
+    const summary = finalScreen && !tc.manual ? extractExitSummary(tc.baseline, finalScreen, tc.openedScreen) : "";
+    const text = `🖥 ${this.title(sid)} · ${cut(tc.command, 32)}\n✅ ${reason}${summary ? `\n${summary}` : ""}`;
+    await this.queue;
+    if (tc.messageId) await this.edit(tc.messageId, { text });
+  }
+
+  private async autoDismissTuiBeforeInput(sid: string): Promise<void> {
+    if (!this.activeTui.has(sid)) return;
+    void this.o.sendToDaemon(this.browserId, { type: "input.keys", v: 1, reqId: this.req("keys"), sessionId: sid, keys: ["esc"] });
+    await Bun.sleep(this.o.tuiAutoEscDelayMs ?? 250);
+    const after = await this.requestSnapshot(sid, 1000);
+    await this.closeTuiCard(sid, "已自动退出终端界面", after ?? undefined);
+  }
+
+  private async handleTuiInlineType(sid: string, typed: string): Promise<void> {
+    const tc = this.activeTui.get(sid);
+    if (!tc) return;
+    if (typed.length > 0) {
+      void this.o.sendToDaemon(this.browserId, { type: "input.text", v: 1, reqId: this.req("input"), sessionId: sid, text: typed.slice(0, 2000), submit: false });
+      await Bun.sleep(this.o.tuiKeyDelayMs ?? 350);
+    }
+    const cur = await this.requestSnapshot(sid);
+    if (cur !== null && this.activeTui.get(sid) === tc) {
+      tc.lastScreen = cur;
+      if (tc.messageId) await this.edit(tc.messageId, this.tuiCardMessage(tc));
+    }
+  }
+
+  private async handleManualScreen(e: Extract<ChatEvent, { kind: "text" }>): Promise<void> {
+    const target = (e.replyTo && this.msgSession.get(e.replyTo)) || this.resolveCurrent();
+    if (!target) {
+      await this.send({ text: this.sessions.size === 0 ? "当前没有会话。发送 /new 新建一个。" : "有多个会话，请先发送 /list 选择当前会话。" });
+      return;
+    }
+    this.activateSession(target);
+    const snap = await this.requestSnapshot(target);
+    if (snap === null) {
+      await this.send({ text: `⚠️ 无法获取 ${this.title(target)} 的终端画面，请稍后重试。` }, target);
+      return;
+    }
+    await this.openOrUpdateTuiCard(target, "/screen", snap, snap, true);
+  }
+
+  private async handleSlashCommand(sid: string, text: string): Promise<void> {
+    const before = await this.requestSnapshot(sid);
+    const watch = { hit: false };
+    this.slashWatch.set(sid, watch);
+    void this.o.sendToDaemon(this.browserId, { type: "input.text", v: 1, reqId: this.req("input"), sessionId: sid, text: text.slice(0, 20000), submit: true });
+    if (before === null) {
+      if (this.slashWatch.get(sid) === watch) this.slashWatch.delete(sid);
+      return;
+    }
+
+    const pollMs = Math.max(20, this.o.tuiPollMs ?? 450);
+    const maxWaitMs = Math.max(pollMs, this.o.tuiMaxWaitMs ?? 2200);
+    const deadline = this.now() + maxWaitMs;
+    let prevPoll: string | null = null;
+    let lastDiff: string | null = null;
+
+    try {
+      while (!this.stopped && this.slashWatch.get(sid) === watch) {
+        await Bun.sleep(pollMs);
+        if (this.stopped || this.slashWatch.get(sid) !== watch || watch.hit) return;
+        const cur = await this.requestSnapshot(sid);
+        if (cur === null || watch.hit) return;
+        const changed = screensDifferMeaningfully(before, cur);
+        if (changed) {
+          lastDiff = cur;
+          // 连续两轮采样稳定则立刻弹出交互卡片，不必等满超时
+          if (prevPoll !== null && cur === prevPoll) {
+            await this.openOrUpdateTuiCard(sid, text, before, cur, false);
+            return;
+          }
+        }
+        prevPoll = cur;
+        if (this.now() >= deadline) break;
+      }
+      if (!this.stopped && !watch.hit && this.slashWatch.get(sid) === watch && lastDiff !== null) {
+        await this.openOrUpdateTuiCard(sid, text, before, lastDiff, false);
+      }
+    } finally {
+      if (this.slashWatch.get(sid) === watch) this.slashWatch.delete(sid);
+    }
+  }
+
+  private async handleTuiKey(sid: string, key: TuiKeyAction): Promise<void> {
+    const tc = this.activeTui.get(sid);
+    if (!tc || tc.busy) return;
+    tc.busy = true;
+    const watch = key === "enter" ? { hit: false } : null;
+    if (watch) this.slashWatch.set(sid, watch);
+    try {
+      if (key !== "refresh") {
+        void this.o.sendToDaemon(this.browserId, { type: "input.keys", v: 1, reqId: this.req("keys"), sessionId: sid, keys: [key] });
+        const baseDelay = this.o.tuiKeyDelayMs ?? 350;
+        await Bun.sleep(key === "enter" ? Math.round(baseDelay * 1.3) : baseDelay);
+      }
+      const cur = await this.requestSnapshot(sid);
+      if (cur === null || this.activeTui.get(sid) !== tc) return;
+      if (key === "esc" || key === "enter") {
+        const returned = tc.manual
+          ? (key === "esc" && !screensDifferMeaningfully(tc.lastScreen, cur))
+          : screenReturnedToBaseline(tc.baseline, cur, tc.openedScreen);
+        if ((watch && watch.hit) || returned) {
+          await this.closeTuiCard(sid, key === "esc" ? "已退出终端界面" : "已确认并退出终端界面", cur);
+          return;
+        }
+      }
+      tc.lastScreen = cur;
+      if (tc.messageId) await this.edit(tc.messageId, this.tuiCardMessage(tc));
+    } finally {
+      tc.busy = false;
+      if (watch && this.slashWatch.get(sid) === watch) this.slashWatch.delete(sid);
+    }
   }
 
   /** R12：手机在聊天中直接发送图片/文件 → 保存到 state/uploads/ 并注入当前会话交给 Claude */
@@ -790,6 +1046,14 @@ export class ChannelBridge {
     if (a.t === "file") {
       await this.o.transport.ackButton(e.callbackId, "正在发送文件…");
       await this.sendFileByPath(a.path);
+      return;
+    }
+    if (a.t === "tui_key") {
+      const tc = this.activeTui.get(a.sessionId);
+      if (!tc) { await this.o.transport.ackButton(e.callbackId, "终端卡片已关闭"); return; }
+      if (tc.busy) { await this.o.transport.ackButton(e.callbackId, "正在刷新…"); return; }
+      await this.o.transport.ackButton(e.callbackId, a.key === "refresh" ? "已刷新" : "已发送");
+      await this.handleTuiKey(a.sessionId, a.key);
       return;
     }
     const c = this.cards.get(a.decisionId);

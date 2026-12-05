@@ -158,9 +158,10 @@ export class TelegramTransport implements ChatTransport {
 
   async send(chatId: string, m: ChatMessage): Promise<string | null> {
     try {
+      const payload = formatTgBody(m);
       const r = await this.call<{ message_id: number }>("sendMessage", {
         chat_id: chatId,
-        text: m.text || " ",
+        ...payload,
         disable_web_page_preview: true,
         ...(m.silent ? { disable_notification: true } : {}),
         ...(m.buttons?.length ? { reply_markup: keyboard(m) } : {}),
@@ -173,7 +174,8 @@ export class TelegramTransport implements ChatTransport {
   }
   async edit(chatId: string, messageId: string, m: ChatMessage): Promise<void> {
     try {
-      await this.call("editMessageText", { chat_id: chatId, message_id: Number(messageId), text: m.text || " ", disable_web_page_preview: true, reply_markup: m.buttons?.length ? keyboard(m) : { inline_keyboard: [] } });
+      const payload = formatTgBody(m);
+      await this.call("editMessageText", { chat_id: chatId, message_id: Number(messageId), ...payload, disable_web_page_preview: true, reply_markup: m.buttons?.length ? keyboard(m) : { inline_keyboard: [] } });
     } catch (e) {
       // "message is not modified" 等 400 错误忽略
       log("debug", "telegram", "edit failed", { code: e instanceof TelegramError ? e.code : 0 });
@@ -211,6 +213,17 @@ export class TelegramTransport implements ChatTransport {
       return null;
     }
   }
+}
+
+function escapeHtml(s: string): string {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+export function formatTgBody(m: ChatMessage): { text: string; parse_mode?: "HTML" } {
+  if (m.codeBlock === undefined) return { text: m.text || " " };
+  const head = m.text ? `${escapeHtml(m.text)}\n` : "";
+  const body = `<pre>${escapeHtml(m.codeBlock || " ")}</pre>`;
+  return { text: `${head}${body}`, parse_mode: "HTML" };
 }
 
 function keyboard(m: ChatMessage): { inline_keyboard: { text: string; callback_data: string }[][] } {
