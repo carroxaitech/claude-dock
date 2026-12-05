@@ -31,6 +31,10 @@ export interface ReleaseManifest {
   publishedAt?: string;
   notes?: string;
   coreRepo?: string;
+  /** 标记本次发布为重要强制更新（方案 A：启动时免确认自动升级） */
+  required?: boolean;
+  /** 最低要求版本号：当前版本低于该值时自动触发强制升级 */
+  minVersion?: string;
   assets: {
     core?: ReleaseAssetInfo;
     config?: ReleaseAssetInfo;
@@ -44,6 +48,8 @@ export interface TrackCheck {
   current: string;
   latest?: string;
   hasUpdate: boolean;
+  /** 是否触发免确认强制升级（manifest.required 或 current < manifest.minVersion） */
+  required?: boolean;
   via?: "hub" | "mirror" | "github";
   notes?: string;
   asset?: ReleaseAssetInfo;
@@ -269,6 +275,8 @@ function parseManifest(raw: unknown): ReleaseManifest {
     ...(typeof o.publishedAt === "string" ? { publishedAt: o.publishedAt } : {}),
     ...(typeof o.notes === "string" ? { notes: o.notes } : {}),
     ...(typeof o.coreRepo === "string" ? { coreRepo: o.coreRepo } : {}),
+    ...(o.required === true ? { required: true } : {}),
+    ...(typeof o.minVersion === "string" && o.minVersion.trim() ? { minVersion: o.minVersion.trim() } : {}),
     assets,
   };
 }
@@ -340,11 +348,13 @@ export async function checkForUpdates(home: string, deps: UpdateDeps = {}): Prom
       const m = parseManifest(raw);
       const asset = pickAsset(m);
       const hasUpdate = compareVersions(m.version, current) > 0 && Boolean(asset?.url && asset?.sha256);
+      const required = hasUpdate && (m.required === true || (Boolean(m.minVersion) && compareVersions(current, m.minVersion!) < 0));
       return {
         repo,
         current,
         latest: m.version,
         hasUpdate,
+        ...(required ? { required: true } : {}),
         via,
         ...(m.notes ? { notes: m.notes } : {}),
         ...(asset ? { asset } : {}),
@@ -527,6 +537,14 @@ export async function applyProductUpdate(
     updatedFiles.push(rel);
   }
   return { updatedFiles, skippedProtected };
+}
+
+/** 判断检查结果中是否包含需要免确认强制升级的更新（方案 A） */
+export function hasRequiredUpdate(res: UpdateCheckResult | null): boolean {
+  if (!res) return false;
+  const needCore = Boolean(res.core.hasUpdate && res.core.required && res.core.asset && res.core.latest);
+  const needProd = Boolean(res.product?.hasUpdate && res.product.required && res.product.asset && res.product.latest);
+  return needCore || needProd;
 }
 
 /** 格式化顶部状态栏的一行更新提示（无更新返回空字符串） */

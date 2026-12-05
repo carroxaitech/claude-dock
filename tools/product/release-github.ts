@@ -120,6 +120,8 @@ async function main(): Promise<void> {
   writeFileSync(join(outDir, wtName), wtZipBytes);
 
   const dlUrl = (name: string) => `https://github.com/${repo}/releases/download/${tag}/${name}`;
+  const required = process.argv.includes("--required");
+  const minVersion = argVal("--min-version", "").trim();
   const manifest = {
     schema: 1,
     kind: "product",
@@ -128,6 +130,8 @@ async function main(): Promise<void> {
     tag,
     publishedAt: new Date().toISOString(),
     notes,
+    ...(required ? { required: true } : {}),
+    ...(minVersion ? { minVersion } : {}),
     coreRepo: p.update?.coreRepo || "carroxaitech/claude-dock",
     assets: {
       config: { name: configName, url: dlUrl(configName), size: configZipBytes.byteLength, sha256: sha256(configZipBytes) },

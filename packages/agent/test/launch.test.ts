@@ -1,6 +1,9 @@
 import { test, expect, afterAll } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { createHash } from "node:crypto";
+import { zipSync } from "fflate";
+import { APP_VERSION } from "../src/main-shared";
 import { runLaunch, menuBlock, cleanupLegacyTemp, type LaunchDeps, type LaunchIO } from "../src/menu/launch";
 import { keyReaderFromList, parseKeys, dispWidth, truncateWidth, type Key } from "../src/menu/keys";
 import { defaultEntryDir } from "../src/product";
@@ -70,7 +73,7 @@ test("P19-S5 默认高亮上次目录：标题四行、★、回车打开并保�
   const r = await run(f, [ENTER]);
   expect(r.code).toBe(0);
   expect(r.calls.ensure).toBe(1);
-  expect(r.out).toContain("yy-agent-launcher\n  端点: https://newapi.example.test\n  默认模型: yy-claude\n  手机: Hub 已连接 · 开机自启 关");
+  expect(r.out).toContain(`yy-agent-launcher  claude-dock v${APP_VERSION}\n  端点: https://newapi.example.test\n  默认模型: yy-claude\n  手机: Hub 已连接 · 开机自启 关`);
   expect(r.out).toContain("请选择工作目录   (↑/↓ 回车；或数字回车；0/Esc 退出)");
   expect(r.out).toContain(`> [3] ★ ${b}`);
   expect(r.out).toContain("[1]   Agent 默认（不指定路径）");
@@ -227,4 +230,77 @@ test("P19-S5 旧版 temp 清理：只删 7 天前的 cc_*.json / cc_*.ps1，其�
   expect(existsSync(join(t, "README.txt"))).toBe(true);
   expect(existsSync(join(t, "cc_new_1.json"))).toBe(true);
   expect(cleanupLegacyTemp(join(base, "no-such"))).toBe(0);
+});
+
+test("v1.3.10 双版本号展示、[u] 更新核心原地重载，以及方案 A 强制自动升级", async () => {
+  const { f } = setup();
+  const root = f.root;
+  // 给 product.json 补上 version 与 update 字段
+  const prodPath = join(root, "product.json");
+  const prod = JSON.parse(readFileSync(prodPath, "utf8")) as Record<string, unknown>;
+  prod.name = "yy-claude";
+  prod.version = "1.3.0";
+  prod.exeName = "yy-agent.exe";
+  prod.update = { coreRepo: "carroxaitech/claude-dock", productRepo: "carroxaitech/yy-claude" };
+  writeFileSync(prodPath, JSON.stringify(prod, null, 2), "utf8");
+  mkdirSync(join(root, "core"), { recursive: true });
+  writeFileSync(join(root, "core", "yy-agent.exe"), "OLD-BIN", "utf8");
+
+  const coreZip = zipSync({ "claudedock.exe": new TextEncoder().encode("NEW-BIN-9.9.9") });
+  const coreSha = createHash("sha256").update(coreZip).digest("hex");
+  const mockFetch = (async (url: string | URL | Request) => {
+    const u = String(url);
+    if (u.includes("claude-dock/releases/latest/download/latest.json")) {
+      return Response.json({
+        schema: 1, kind: "core", version: "9.9.9",
+        assets: { core: { name: "claudedock-core-v9.9.9-win-x64.zip", url: "https://dl.test/core999.zip", size: coreZip.byteLength, sha256: coreSha } },
+      });
+    }
+    if (u.includes("yy-claude/releases/latest/download/latest.json")) {
+      return Response.json({ schema: 1, kind: "product", version: "1.3.0", assets: {} });
+    }
+    if (u === "https://dl.test/core999.zip") return new Response(coreZip);
+    return new Response("not found", { status: 404 });
+  }) as unknown as typeof fetch;
+
+  // 1) 非强制更新：显示完整双版本号与新版本横幅，按 u + 回车后更新核心并原地重载进新版
+  let relaunches = 0;
+  const r1 = await run(f, ["u", ENTER], {
+    sleep: (ms) => Bun.sleep(Math.min(ms, 200)),
+    updateDeps: { fetchFn: mockFetch, stopDaemonFn: async () => undefined, startDaemonFn: async () => undefined },
+    relaunchFn: () => { relaunches++; return 0; },
+  });
+  expect(r1.code).toBe(0);
+  expect(r1.out).toContain(`yy-claude v1.3.0  claude-dock v${APP_VERSION}`);
+  expect(r1.out).toContain("发现新版本（核心 9.9.9），按 [u] 更新");
+  expect(relaunches).toBe(1);
+  expect(readFileSync(join(root, "core", "yy-agent.exe"), "utf8")).toBe("NEW-BIN-9.9.9");
+
+  // 2) 方案 A 强制升级（minVersion 高于当前版本）：无需按任何键，启动即自动升级并原地重载
+  writeFileSync(join(root, "core", "yy-agent.exe"), "OLD-BIN-2", "utf8");
+  const reqFetch = (async (url: string | URL | Request) => {
+    const u = String(url);
+    if (u.includes("claude-dock/releases/latest/download/latest.json")) {
+      return Response.json({
+        schema: 1, kind: "core", version: "9.9.9", minVersion: "9.0.0",
+        assets: { core: { name: "claudedock-core-v9.9.9-win-x64.zip", url: "https://dl.test/core999.zip", size: coreZip.byteLength, sha256: coreSha } },
+      });
+    }
+    if (u.includes("yy-claude/releases/latest/download/latest.json")) {
+      return Response.json({ schema: 1, kind: "product", version: "1.3.0", assets: {} });
+    }
+    if (u === "https://dl.test/core999.zip") return new Response(coreZip);
+    return new Response("not found", { status: 404 });
+  }) as unknown as typeof fetch;
+
+  let reqRelaunches = 0;
+  const r2 = await run(f, [], {
+    sleep: (ms) => Bun.sleep(Math.min(ms, 200)),
+    updateDeps: { fetchFn: reqFetch, stopDaemonFn: async () => undefined, startDaemonFn: async () => undefined },
+    relaunchFn: () => { reqRelaunches++; return 0; },
+  });
+  expect(r2.code).toBe(0);
+  expect(r2.out).toContain("发现重要更新");
+  expect(reqRelaunches).toBe(1);
+  expect(readFileSync(join(root, "core", "yy-agent.exe"), "utf8")).toBe("NEW-BIN-9.9.9");
 });

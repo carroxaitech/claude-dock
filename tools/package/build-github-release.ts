@@ -29,6 +29,8 @@ async function main(): Promise<void> {
   const repo = argVal("--repo", "carroxaitech/claude-dock");
   const tag = `v${APP_VERSION}`;
   const notes = argVal("--notes", `Claude Dock ${tag}`);
+  const required = process.argv.includes("--required");
+  const minVersion = argVal("--min-version", "").trim();
   const outDir = resolve(argVal("--out", join(ROOT, "tmp", `gh-release-core-${APP_VERSION}`)));
   rmSync(outDir, { recursive: true, force: true });
   mkdirSync(outDir, { recursive: true });
@@ -138,6 +140,8 @@ async function main(): Promise<void> {
     tag,
     publishedAt: new Date().toISOString(),
     notes,
+    ...(required ? { required: true } : {}),
+    ...(minVersion ? { minVersion } : {}),
     assets: {
       core: { name: coreName, url: dlUrl(coreName), size: coreZipBytes.byteLength, sha256: sha256(coreZipBytes) },
       standard: { name: stdName, url: dlUrl(stdName), size: stdZipBytes.byteLength, sha256: sha256(stdZipBytes) },

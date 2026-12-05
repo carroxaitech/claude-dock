@@ -6,7 +6,7 @@
 - **双端并行**：电脑终端与手机端同时可见可操作，权限确认、提问卡片与计划审批谁先答谁生效，另一端即时同步。
 - **双向文件与主动发文件**：手机网页支持 50 MiB 分片收发、多文件 ZIP 打包、在线 Markdown/代码/图片预览；会话内置 `send_file` MCP 工具，在聊天中直接让 Claude 找文件并按提问来源回发。
 - **飞书 / Telegram 通道与原生命令交互**：本机长连接/长轮询直连，不经中转 Hub；电脑或网页工作期间自动静默，切入飞书自动补齐近 3 轮对话，Telegram 静音落盘最终回复并自动注册原生命令菜单。发送任意 Claude Code `/` 命令（如 `/model`、`/usage`、`/resume` 等）弹出终端界面时自动转为 2×4 按键卡片原地操控，或发 `/screen` 随时查看终端。
-- **核心与产品分离**：通过一份 `product.json` 即可封装成独立产品，核心引擎与产品配置分仓库独立热更新，不覆盖本地配置；接入自托管 Hub 时自动经 Hub 鉴权中转拉取更新，未配 Hub 时自动识别 Windows 系统代理。
+- **核心与产品分离**：通过一份 `product.json` 即可封装成独立产品，核心引擎与产品配置分仓库独立热更新，更新后当前启动窗口原地刷新进入新版且绝不覆盖本地配置；接入自托管 Hub 时自动经 Hub 鉴权中转拉取更新，未配 Hub 时自动识别 Windows 系统代理，并支持在 Release 清单中标记重要更新（`--required` / `--min-version`）自动升级。
 
 ## 架构
 
@@ -57,6 +57,7 @@ bun run build:web
 
 ```powershell
 bun tools/package/build-github-release.ts --repo carroxaitech/claude-dock
+# 重要安全/修复版本可附加 --required 或 --min-version 1.3.10，客户端启动时免确认自动升级
 ```
 
 ## License

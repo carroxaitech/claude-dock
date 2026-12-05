@@ -20,8 +20,10 @@ import { showQrInConsole } from "../qr";
 import { defaultOpen, localHealth, reloadIdentity, runMenu } from "./menu";
 import { createStdinKeyReader, dispWidth, truncateWidth, type Key, type KeyReader } from "./keys";
 import { runChannelSetup } from "./channel-setup";
-import { runHubSetup, runUpdateMenu } from "./update-hub-ui";
-import { checkForUpdates, formatUpdateBanner, type UpdateCheckResult } from "../updater";
+import { runHubSetup, runRequiredUpdates, runUpdateMenu } from "./update-hub-ui";
+import { checkForUpdates, formatUpdateBanner, hasRequiredUpdate, type UpdateCheckResult, type UpdateDeps } from "../updater";
+import { APP_VERSION } from "../main-shared";
+import { isCompiled, selfCommand } from "../self-command";
 
 // PowerShell 前景色对应的 ANSI（原版用 Write-Host -ForegroundColor）
 export const C = {
@@ -51,6 +53,9 @@ export interface LaunchDeps {
   autostart?: { status: () => { enabled: boolean }; on: () => void; off: () => void };
   isFirstRun?: boolean;
   sleep?: (ms: number) => Promise<void>;
+  updateDeps?: UpdateDeps;
+  checkUpdatesFn?: (home: string, deps?: UpdateDeps) => Promise<UpdateCheckResult>;
+  relaunchFn?: () => number;
 }
 
 interface Entry { path: string; label: string; isDefault: boolean }
@@ -66,10 +71,13 @@ export function markIndex(entries: Entry[], last: string): number {
   return i >= 0 ? i : 0;
 }
 
-/** 标题区（原版三行 + 手机状态行） */
+/** 标题区（首行显示产品名与核心双版本号 + 端点/模型/手机状态行） */
 export function headerLines(lp: LoadedProduct, url: string, model: string, phone: string, updateBanner = ""): string[] {
+  const titleLine = lp.product.version
+    ? `${lp.product.name} v${lp.product.version}  claude-dock v${APP_VERSION}`
+    : `${lp.product.name}  claude-dock v${APP_VERSION}`;
   return [
-    color(C.cyan, lp.product.name),
+    color(C.cyan, titleLine),
     `  端点: ${url}`,
     `  默认模型: ${model}`,
     color(C.gray, `  手机: ${phone}`),
@@ -175,14 +183,73 @@ async function launchLoop(home: string, lp: LoadedProduct, io: LaunchIO, deps: L
     await showQr();
   }
 
-  // 后台静默检查更新（6 秒超时，仅在交互终端且配置了 update 字段时触发，不阻塞菜单显示）
+  const reloadProductState = () => {
+    try {
+      const fresh = loadProductOrConfigError(home);
+      if (fresh) {
+        lp = fresh;
+        const prof = readProfile(lp);
+        if (prof) { model = prof.model; endpoint = prof.url; }
+      }
+    } catch { /* 保持旧状态 */ }
+  };
+
+  const setConsoleTitle = () => {
+    if (deps.io || !process.stdout.isTTY) return;
+    const winTitle = lp.product.version
+      ? `${lp.product.windowTitle || lp.product.name} v${lp.product.version}  claude-dock v${APP_VERSION}`
+      : `${lp.product.windowTitle || lp.product.name}  claude-dock v${APP_VERSION}`;
+    process.stdout.write(`\x1b]0;${winTitle}\x07`);
+  };
+
+  const relaunchSelf = (): number => {
+    if (deps.relaunchFn) return deps.relaunchFn();
+    io.keys?.close();
+    const coreExe = join(lp.root, "core", lp.product.exeName || "claudedock.exe");
+    const cmd = isCompiled() && existsSync(coreExe) ? [coreExe, "launch"] : [...selfCommand(), "launch"];
+    const r = Bun.spawnSync(cmd, {
+      stdin: "inherit",
+      stdout: "inherit",
+      stderr: "inherit",
+    });
+    return r.exitCode ?? 0;
+  };
+
+  setConsoleTitle();
+
+  // 启动检查更新（方案 A：普通更新顶部提示；带 required / minVersion 的重要更新免确认自动升级并原地刷新）
   let updateResult: UpdateCheckResult | null = null;
   if (io.keys && lp.product.update) {
-    void checkForUpdates(home, { timeoutMs: 6000 }).then((r) => { updateResult = r; }).catch(() => undefined);
+    const checkFn = deps.checkUpdatesFn ?? checkForUpdates;
+    const checkP = checkFn(home, { timeoutMs: 6000, ...deps.updateDeps }).catch(() => null);
+    const initial = await Promise.race([
+      checkP,
+      sleep(1800).then(() => "timeout" as const),
+    ]);
+    if (initial !== "timeout") {
+      updateResult = initial;
+      if (hasRequiredUpdate(updateResult)) {
+        io.write("\x1b[2J\x1b[H");
+        const r = await runRequiredUpdates(home, updateResult!, { print: (l) => println(l) }, deps.updateDeps);
+        if (r.coreUpdated) return relaunchSelf();
+        if (r.productUpdated) {
+          reloadProductState();
+          setConsoleTitle();
+          updateResult = null;
+        }
+        if (r.failed) {
+          println(color(C.gray, "  按任意键继续进入菜单..."));
+          await waitKey();
+        }
+      }
+    } else {
+      void checkP.then((r) => { updateResult = r; });
+    }
   }
 
   // ---- 主循环：每轮重新读取目录列表与状态（功能键执行后整屏重绘） ----
   for (;;) {
+    setConsoleTitle();
     cfg = loadConfig(home);
     const health = await (deps.healthFn ?? localHealth)(home);
     const entries = buildEntries(store, listWorkDirs(home, store));
@@ -201,6 +268,7 @@ async function launchLoop(home: string, lp: LoadedProduct, io: LaunchIO, deps: L
     if (choice.kind === "hotkey") {
       println("");
       const cont = await runHotkey(choice.key, choice.index);
+      if (cont === "relaunch") return relaunchSelf();
       if (cont === "exit") return 0;
       continue;
     }
@@ -254,7 +322,7 @@ async function launchLoop(home: string, lp: LoadedProduct, io: LaunchIO, deps: L
     return "menu";
   }
 
-  async function runHotkey(key: string, index: number): Promise<"exit" | "menu"> {
+  async function runHotkey(key: string, index: number): Promise<"exit" | "menu" | "relaunch"> {
     switch (key) {
       case "c": {
         const entries = buildEntries(store, listWorkDirs(home, store));
@@ -291,7 +359,13 @@ async function launchLoop(home: string, lp: LoadedProduct, io: LaunchIO, deps: L
         break;
       }
       case "u": {
-        await runUpdateMenu(home, { print: (l) => println(l), readLine: (p, mask) => lineInput(p, mask) });
+        const upd = await runUpdateMenu(home, { print: (l) => println(l), readLine: (p, mask) => lineInput(p, mask) }, deps.updateDeps);
+        if (upd.coreUpdated) return "relaunch";
+        if (upd.productUpdated) {
+          reloadProductState();
+          updateResult = null;
+          return "menu";
+        }
         break;
       }
       case "q": await showQr(); return "menu";

@@ -4,8 +4,14 @@
  * - [u] 检查与执行更新：支持核心引擎（claude-dock）与产品配件（如 yy-claude）独立或一并更新。
  */
 import { isHubConfigured, loadConfig, loadRawConfig, saveConfig } from "../config";
-import { applyCoreUpdate, applyProductUpdate, checkForUpdates, shortAssetLabel, type UpdateDeps } from "../updater";
+import { applyCoreUpdate, applyProductUpdate, checkForUpdates, shortAssetLabel, type UpdateCheckResult, type UpdateDeps } from "../updater";
 import type { SetupUI } from "./channel-setup";
+
+export interface UpdateActionResult {
+  coreUpdated: boolean;
+  productUpdated: boolean;
+  failed: boolean;
+}
 
 export async function runHubSetup(home: string, ui: SetupUI): Promise<void> {
   const cfg = loadConfig(home);
@@ -53,7 +59,7 @@ export async function runHubSetup(home: string, ui: SetupUI): Promise<void> {
   }
 }
 
-export async function runUpdateMenu(home: string, ui: SetupUI, deps: UpdateDeps = {}): Promise<void> {
+export async function runUpdateMenu(home: string, ui: SetupUI, deps: UpdateDeps = {}): Promise<UpdateActionResult> {
   ui.print("  正在检查最新版本…");
   const res = await checkForUpdates(home, deps);
 
@@ -70,7 +76,7 @@ export async function runUpdateMenu(home: string, ui: SetupUI, deps: UpdateDeps 
   const canProd = Boolean(res.product?.hasUpdate && res.product.asset && res.product.latest);
   if (!canCore && !canProd) {
     ui.print("  已是最新版本。");
-    return;
+    return { coreUpdated: false, productUpdated: false, failed: false };
   }
 
   let doCore = false;
@@ -78,38 +84,73 @@ export async function runUpdateMenu(home: string, ui: SetupUI, deps: UpdateDeps 
   if (canCore && canProd) {
     ui.print("  [回车] 全部更新（推荐）   [1] 仅更新核心引擎   [2] 仅更新产品配置   [n/Esc] 取消");
     const rawPick = await ui.readLine("  请选择（默认回车全部更新）: ");
-    if (rawPick === null) return;
+    if (rawPick === null) return { coreUpdated: false, productUpdated: false, failed: false };
     const pick = rawPick.trim().toLowerCase();
-    if (pick === "n" || pick === "0" || pick === "q") return;
+    if (pick === "n" || pick === "0" || pick === "q") return { coreUpdated: false, productUpdated: false, failed: false };
     doCore = pick === "" || pick === "y" || pick === "1";
     doProd = pick === "" || pick === "y" || pick === "2";
   } else {
     const what = canCore ? "核心引擎" : "产品配置";
     ui.print(`  [回车] 立即更新${what}   [n/Esc] 取消`);
     const rawPick = await ui.readLine(`  按回车立即更新${what}（输入 n 或按 Esc 取消）: `);
-    if (rawPick === null) return;
+    if (rawPick === null) return { coreUpdated: false, productUpdated: false, failed: false };
     const pick = rawPick.trim().toLowerCase();
-    if (pick === "n" || pick === "0" || pick === "q") return;
+    if (pick === "n" || pick === "0" || pick === "q") return { coreUpdated: false, productUpdated: false, failed: false };
     doCore = canCore;
     doProd = canProd;
   }
-  if (!doCore && !doProd) return;
+  if (!doCore && !doProd) return { coreUpdated: false, productUpdated: false, failed: false };
 
+  return executeSelectedUpdates(home, res, { doCore, doProd }, ui, deps);
+}
+
+/** 方案 A：启动检测到带 required / minVersion 的重要更新时，免确认自动升级 */
+export async function runRequiredUpdates(
+  home: string,
+  res: UpdateCheckResult,
+  ui: Pick<SetupUI, "print">,
+  deps: UpdateDeps = {},
+): Promise<UpdateActionResult> {
+  const doCore = Boolean(res.core.hasUpdate && res.core.required && res.core.asset && res.core.latest);
+  const doProd = Boolean(res.product?.hasUpdate && res.product.required && res.product.asset && res.product.latest);
+  if (!doCore && !doProd) return { coreUpdated: false, productUpdated: false, failed: false };
+  const parts: string[] = [];
+  if (doCore && res.core.latest) parts.push(`claude-dock v${res.core.latest}`);
+  if (doProd && res.product?.latest) parts.push(`配置 v${res.product.latest}`);
+  ui.print(`  发现重要更新（${parts.join(" / ")}），正在自动升级…`);
+  return executeSelectedUpdates(home, res, { doCore, doProd }, ui, deps);
+}
+
+async function executeSelectedUpdates(
+  home: string,
+  res: UpdateCheckResult,
+  sel: { doCore: boolean; doProd: boolean },
+  ui: Pick<SetupUI, "print">,
+  deps: UpdateDeps,
+): Promise<UpdateActionResult> {
+  let coreUpdated = false;
+  let productUpdated = false;
+  let failed = false;
   const progressDeps: UpdateDeps = { ...deps, onProgress: (m) => ui.print(`  ${m}`) };
-  if (doProd && res.product?.asset && res.product.latest) {
+  if (sel.doProd && res.product?.asset && res.product.latest) {
     try {
       const r = await applyProductUpdate(home, res.product.latest, res.product.asset, progressDeps);
-      ui.print(`  产品配置已更新到 ${res.product.latest}（更新 ${r.updatedFiles.length} 个文件，已保留本机配置）。`);
+      productUpdated = true;
+      ui.print(`  产品配置已更新到 ${res.product.latest}（更新 ${r.updatedFiles.length} 个文件）。`);
     } catch (e) {
+      failed = true;
       ui.print(`  产品配置更新失败：${String((e as Error).message ?? e)}`);
     }
   }
-  if (doCore && res.core.asset && res.core.latest) {
+  if (sel.doCore && res.core.asset && res.core.latest) {
     try {
       const r = await applyCoreUpdate(home, res.core.latest, res.core.asset, progressDeps);
-      ui.print(`  核心引擎已更新到 ${res.core.latest}（替换 ${r.updatedFiles.join("、")}）。请关闭并重新打开启动界面以使用新版。`);
+      coreUpdated = true;
+      ui.print(`  核心引擎已更新到 ${res.core.latest}（替换 ${r.updatedFiles.join("、")}），正在刷新启动界面…`);
     } catch (e) {
+      failed = true;
       ui.print(`  核心引擎更新失败：${String((e as Error).message ?? e)}`);
     }
   }
+  return { coreUpdated, productUpdated, failed };
 }
