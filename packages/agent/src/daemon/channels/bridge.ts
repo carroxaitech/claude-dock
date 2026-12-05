@@ -27,8 +27,6 @@ export interface BridgeOptions {
   progressIntervalMs?: number;
   /** 飞书进入会话自动补历史的防抖间隔（默认 3000 ms） */
   catchupDebounceMs?: number;
-  /** 飞书空会话进窗自动展示快捷命令面板的冷却间隔（默认 10 分钟） */
-  welcomeCooldownMs?: number;
   /** 通用斜杠命令观察终端变化的轮询间隔（默认 450 ms） */
   tuiPollMs?: number;
   /** 通用斜杠命令最长等待终端稳定的时长（默认 2200 ms） */
@@ -109,7 +107,6 @@ export class ChannelBridge {
   private activeToolsSilent = new Map<string, { lines: Map<string, string>; toolCount: number; turnStart: number }>();
   private deferredDecisions = new Map<string, { sessionId: string; decision: Decision }>();
   private lastCatchupAt = 0;
-  private welcomeShownAt = 0;
   private pendingReq = new Map<string, { kind: "open" | "input" | "respond" | "keys" | "snapshot" }>();
   private pendingSnapshots = new Map<string, { resolve: (text: string | null) => void; timer: ReturnType<typeof setTimeout> }>();
   private activeTui = new Map<string, TuiCard>();
@@ -130,7 +127,9 @@ export class ChannelBridge {
   private displayTitle(sid: string): string {
     const s = this.sessions.get(sid);
     if (!s) return sid.slice(0, 8);
-    return s.topic ? `${cut(s.topic, 32)}（${s.title}）` : s.title;
+    if (!s.topic) return s.title;
+    const dir = s.title.split(" · ")[0] || s.title;
+    return `${cut(s.topic, 28)}（${dir}）`;
   }
   /** 守护进程同步会话的最近交互来源（pc / web / feishu / telegram） */
   noteSessionSource(sessionId: string, source: SessionInputSource): void {
@@ -538,7 +537,7 @@ export class ChannelBridge {
     const bind = /^\/bind(?:@\S+)?\s+(\S+)$/i.exec(text);
     if (bind) { await this.onBind(e, bind[1]!); return; }
     if (!mine) {
-      if (!this.unboundNotified.has(e.userId)) {
+      if (e.chatId && !this.unboundNotified.has(e.userId)) {
         this.unboundNotified.add(e.userId);
         await this.replyTo(e.chatId, { text: b ? "这个机器人已绑定其他账号，你的消息不会被处理。" : "这个机器人还没有绑定。请在电脑上打开启动界面按 m 获取 6 位绑定码，然后在这里发送：/bind 绑定码" });
       }
@@ -592,24 +591,14 @@ export class ChannelBridge {
     return false;
   }
 
-  /** 飞书用户点开机器人单聊窗口：有新进展自动补齐最近 3 轮；首次进窗或无活跃会话且过冷却时展示快捷命令面板，平时不刷屏 */
+  /** 飞书用户点开机器人单聊窗口：有新进展自动补齐最近 3 轮并接管该会话，无新进展保持安静 */
   private async onChatEntered(): Promise<void> {
     const debounce = this.o.catchupDebounceMs ?? 3000;
     const now = this.now();
     if (now - this.lastCatchupAt < debounce) return;
     const candidates = [...this.sessions.keys()].filter((sid) => this.sessionHasPendingCatchup(sid));
-    if (candidates.length === 0) {
-      const cooldown = this.o.welcomeCooldownMs ?? 10 * 60 * 1000;
-      const shouldShowMenu = this.welcomeShownAt === 0 || (this.sessions.size === 0 && now - this.welcomeShownAt >= cooldown);
-      if (shouldShowMenu) {
-        this.lastCatchupAt = now;
-        this.welcomeShownAt = now;
-        await this.sendCommandMenu();
-      }
-      return;
-    }
+    if (candidates.length === 0) return;
     this.lastCatchupAt = now;
-    this.welcomeShownAt = now;
     const primary = (this.current && candidates.includes(this.current))
       ? this.current
       : candidates.sort((a, b) => (this.lastActivityAt.get(b) ?? 0) - (this.lastActivityAt.get(a) ?? 0))[0]!;
@@ -728,7 +717,7 @@ export class ChannelBridge {
   private async sendList(): Promise<void> {
     if (this.sessions.size === 0) { await this.send({ text: "当前没有会话。发送 /new 新建一个。" }); return; }
     const cur = this.resolveCurrent();
-    const rows = [...this.sessions.values()].map((s) => [this.btn(`${s.sessionId === cur ? "● " : ""}${s.title} · ${PHASE_TEXT[s.state.phase] ?? s.state.phase}${s.pendingDecisions ? ` · ${s.pendingDecisions} 个待选` : ""}`, { t: "session", sessionId: s.sessionId })]);
+    const rows = [...this.sessions.values()].map((s) => [this.btn(`${s.sessionId === cur ? "● " : ""}${this.displayTitle(s.sessionId)} · ${PHASE_TEXT[s.state.phase] ?? s.state.phase}${s.pendingDecisions ? ` · ${s.pendingDecisions} 个待选` : ""}`, { t: "session", sessionId: s.sessionId })]);
     await this.send({ text: "会话列表（● 为当前会话，点击切换）", buttons: rows });
   }
   private async sendNew(): Promise<void> {
@@ -1057,7 +1046,7 @@ export class ChannelBridge {
       if (!this.sessions.has(a.sessionId)) { await this.o.transport.ackButton(e.callbackId, "会话已结束"); return; }
       await this.o.transport.ackButton(e.callbackId, "已切换");
       const caught = await this.catchupSession(a.sessionId);
-      if (!caught) await this.send({ text: `当前会话：${this.title(a.sessionId)}` }, a.sessionId);
+      if (!caught) await this.send({ text: `当前会话：${this.displayTitle(a.sessionId)}` }, a.sessionId);
       return;
     }
     if (a.t === "open") {

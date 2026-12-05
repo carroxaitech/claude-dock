@@ -298,28 +298,35 @@ describe("ChannelBridge 通用 TUI 斜杠命令卡片", () => {
     h.bridge.stop();
   });
 
-  test("进窗展示自定义 / 命令面板（防刷屏）且支持快捷按钮点击；Telegram 导出原生命令清单", async () => {
+  test("进窗无新进展保持静默；/menu 展示快捷命令卡片；/list 显示与网页一致的会话短标题", async () => {
     expect(TELEGRAM_BOT_COMMANDS.map((c) => c.command)).toEqual(["list", "new", "files", "get", "screen", "esc", "menu", "help"]);
 
     const h = setup("Ready\n❯ ");
-    // 首次进入飞书（无待补历史）：自动展示一次自定义 / 命令面板与快捷按钮
-    h.tr.emit({ kind: "chat_entered", chatId: "c1", userId: "u1" });
-    await Bun.sleep(50);
-    expect(h.tr.sent.length).toBe(1);
-    expect(h.tr.sent[0]!.msg.text).toContain("/list");
-    expect(h.tr.sent[0]!.msg.text).toContain("/screen");
-    expect((h.tr.sent[0]!.msg.buttons ?? []).flat().map((b) => b.text)).toEqual(["会话", "新建", "文件", "终端", "打断", "帮助"]);
+    // 更新会话带 topic（短标题）
+    h.bridge.deliver({
+      type: "session.upsert",
+      v: 1,
+      session: { ...makeSession("s1"), topic: "修复飞书卡片布局" },
+    });
 
-    // 紧接着再次进窗：不刷屏
+    // 无未读进展进窗：保持安静不弹提示
     h.tr.emit({ kind: "chat_entered", chatId: "c1", userId: "u1" });
     await Bun.sleep(40);
-    expect(h.tr.sent.length).toBe(1);
+    expect(h.tr.sent.length).toBe(0);
 
-    // 点击快捷按钮「会话」直接拉出会话列表
+    // 手动 /menu 展示快捷命令卡片
+    h.sendText("/menu");
+    await Bun.sleep(40);
+    expect(h.tr.sent.length).toBe(1);
+    expect((h.tr.sent[0]!.msg.buttons ?? []).flat().map((b) => b.text)).toEqual(["会话", "新建", "文件", "终端", "打断", "帮助"]);
+
+    // 点击「会话」或发 /list：按钮显示短标题「修复飞书卡片布局（proj）」而非原始 ID
     h.clickBtn(h.tr.sent[0]!.msg, "会话", h.tr.sent[0]!.id);
-    await Bun.sleep(50);
+    await Bun.sleep(40);
     expect(h.tr.sent.length).toBe(2);
-    expect(h.tr.sent[1]!.msg.text).toContain("会话列表");
+    const listBtn = (h.tr.sent[1]!.msg.buttons ?? []).flat()[0]!.text;
+    expect(listBtn).toContain("修复飞书卡片布局（proj）");
+    expect(listBtn).not.toContain("s1");
     h.bridge.stop();
   });
 });
