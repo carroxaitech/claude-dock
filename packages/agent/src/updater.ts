@@ -10,7 +10,9 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, stat
 import { basename, dirname, join, resolve } from "node:path";
 import { unzipSync } from "fflate";
 import { isHubConfigured, loadConfig, type DockConfig } from "./config";
+import { autostartStatus } from "./daemon/autostart";
 import { ensureDaemon, stopDaemon } from "./daemon/daemon";
+import { probeDaemon } from "./daemon/local-server";
 import { APP_VERSION } from "./main-shared";
 import { isCompiled } from "./paths";
 import { loadProduct, type LoadedProduct } from "./product";
@@ -465,9 +467,6 @@ export async function applyCoreUpdate(
   const openConsoleBytes = isPosix ? null : findEntry("OpenConsole.exe");
   const noticeBytes = findEntry("THIRD_PARTY_NOTICES.txt");
 
-  deps.onProgress?.("正在停止后台守护进程并热替换核心…");
-  await (deps.stopDaemonFn ?? stopDaemon)(home);
-
   const coreDir = info.lp
     ? join(info.lp.root, "core")
     : (isPosix && isCompiled() ? dirname(process.execPath) : home);
@@ -485,7 +484,8 @@ export async function applyCoreUpdate(
   const updatedFiles: string[] = [];
   const versionHashes: Array<{ name: string; sha256: string }> = [];
   if (isPosix) {
-    // POSIX 下在同目录写入临时文件并原子 rename 覆盖，避免跨文件系统 EXDEV 且不影响正在运行的进程
+    // POSIX 下先在同目录原子 rename 替换二进制，再重启守护进程，确保 systemd 自动拉起时直接进入新版
+    deps.onProgress?.("正在原子替换核心程序并重启守护进程…");
     for (const item of toSwap) {
       const target = join(coreDir, item.name);
       const tmp = join(coreDir, `.${item.name}.new-${Date.now().toString(36)}`);
@@ -497,7 +497,10 @@ export async function applyCoreUpdate(
       updatedFiles.push(item.name);
       versionHashes.push({ name: item.name, sha256: sha256Hex(item.data) });
     }
+    await (deps.stopDaemonFn ?? stopDaemon)(home);
   } else {
+    deps.onProgress?.("正在停止后台守护进程并热替换核心…");
+    await (deps.stopDaemonFn ?? stopDaemon)(home);
     // Windows 下允许把正在运行的 exe / dll 重命名移到备份目录，避免破坏已打开的会话窗口
     for (const item of toSwap) {
       const target = join(coreDir, item.name);
@@ -517,7 +520,19 @@ export async function applyCoreUpdate(
   }
 
   deps.onProgress?.("正在启动新版后台守护进程…");
-  try { await (deps.startDaemonFn ?? ensureDaemon)(home); } catch { /* 启动失败不影响文件落盘 */ }
+  if (isPosix && !deps.startDaemonFn && autostartStatus().enabled) {
+    // Linux systemd 托管时优先等待 systemd 自动拉起新版，避免起出脱离 systemd 的重复进程
+    let backUp = false;
+    for (let i = 0; i < 12; i++) {
+      await Bun.sleep(450);
+      if (await probeDaemon(home, 800)) { backUp = true; break; }
+    }
+    if (!backUp) {
+      try { await ensureDaemon(home); } catch { /* 启动失败不影响文件落盘 */ }
+    }
+  } else {
+    try { await (deps.startDaemonFn ?? ensureDaemon)(home); } catch { /* 启动失败不影响文件落盘 */ }
+  }
   return { updatedFiles, backupDir };
 }
 

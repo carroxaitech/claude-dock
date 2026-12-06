@@ -85,6 +85,29 @@ export function iniAddWorkDirLines(lines: string[], path: string): string[] {
   return out;
 }
 
+/** 从 [work_dirs] 段移除与 targetPath 匹配的条目（不区分大小写） */
+export function iniRemoveWorkDirLines(lines: string[], targetPath: string): string[] {
+  const out: string[] = [];
+  let inWD = false;
+  for (const l of lines) {
+    const t = l.trim();
+    const m = /^\[(.+)\]$/.exec(t);
+    if (m) {
+      inWD = ieq(m[1]!, "work_dirs");
+      out.push(l);
+      continue;
+    }
+    if (inWD && !t.startsWith("#") && !t.startsWith(";")) {
+      const i = t.indexOf("=");
+      if (i >= 1 && ieq(t.slice(i + 1).trim(), targetPath.trim())) {
+        continue;
+      }
+    }
+    out.push(l);
+  }
+  return out;
+}
+
 /** Save-LastWorkDir：[state] 段中的 last_work_dir 行全部替换；没有则插在最后一个 [state] 行之后；没有 [state] 则追加整段 */
 export function iniSetLastLines(lines: string[], path: string): string[] {
   const out = [...lines];

@@ -110,7 +110,13 @@ export function autostartOff(opts: { dir?: string; home?: string; platform?: Nod
 export function autostartStatus(opts: { dir?: string; home?: string; platform?: NodeJS.Platform } = {}): { enabled: boolean; path: string } {
   const platform = opts.platform ?? process.platform;
   const path = autostartFile(opts.dir ?? startupDir(platform), opts.home, platform);
-  return { enabled: existsSync(path), path };
+  if (existsSync(path)) return { enabled: true, path };
+  // Linux 下若未显式指定目录，额外探测系统级 systemd 服务（如以 claudedock 非 root 用户运行时查看 /etc/systemd/system）
+  if (platform !== "win32" && !opts.dir && !getEnv().startupDir) {
+    const sysPath = join("/etc/systemd/system", LINUX_SERVICE_NAME);
+    if (existsSync(sysPath)) return { enabled: true, path: sysPath };
+  }
+  return { enabled: false, path };
 }
 
 export function readAutostart(opts: { dir?: string; home?: string; platform?: NodeJS.Platform } = {}): string | null {

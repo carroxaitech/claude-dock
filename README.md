@@ -60,16 +60,35 @@
 
 ### Linux VPS（x64，无 PC 24/7 全天候运行）
 
-在已安装 Linux 版 Claude Code 的 VPS 上（建议使用普通非 root 用户，因为 Linux 版 Claude Code 禁止在 `root` 下使用 `--dangerously-skip-permissions`）执行一行安装：
+在已安装 Linux 版 Claude Code 的 VPS 上执行一行安装：
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/carroxaitech/claude-dock/main/install-linux.sh | bash
 ```
 
-1. 运行 `claudedock menu`：按 `h` 配 Hub、按 `a` 加云端工作目录、按 `m` 绑定飞书/Telegram、按 `q` 在 SSH 终端直接扫码配对。
-2. 按 `s`（或 `claudedock autostart on`）开启 `systemd` 常驻守护后即可关闭 SSH，全天候通过手机浏览器 / 飞书 / Telegram 操作。
+> 安装脚本会自动把 `claudedock` 注册为全局命令（`/usr/local/bin/claudedock`）：
+> - 以 `root` 执行时，会自动创建/复用非 root 用户 `claudedock`（可通过 `CLAUDEDOCK_USER` 覆盖），并安装自动降权包装脚本——此后以 `root` 直接执行 `claudedock ...` 也会自动以非 root 身份运行，彻底规避 Linux 版 Claude Code 禁止 `root` 使用 `--dangerously-skip-permissions` 的限制。
+> - 以普通用户执行时，会安装到 `~/.local/bin/claudedock` 并自动配置全局软链或 `PATH`。
+
+1. 直接运行 `claudedock`（或 `claudedock menu`）进入交互菜单；也可直接通过下方非交互独立命令完成全部配置（适合 `ssh-mcp` 与自动化脚本）。
+2. 开启 `systemd` 常驻守护（菜单按 `s` 或 `claudedock autostart on`）后即可关闭 SSH，全天候通过手机浏览器 / 飞书 / Telegram 操作。
 3. 会话载体默认 `auto`：**已装 `tmux` 时自动在 `tmux` 后台运行**（需要人工介入时 SSH 执行 `tmux attach -t cd-<短ID>` 即可双端并行），未装 `tmux` 时自动退回 `headless` 纯后台运行。
-4. 后续升级执行 `claudedock update` 或在菜单按 `u` 即可原子替换二进制。
+4. 后续升级执行 `claudedock update` 或在菜单按 `u` 即可原子替换二进制并自动重启新版守护进程。
+
+## 命令行参考（支持非交互 / 自动化调用）
+
+所有配置与运维功能均提供独立的非交互子命令，方便通过 SSH、脚本或 `ssh-mcp` 直接调用（所有命令均不会在标准输出回显敏感令牌/密钥）：
+
+| 场景 | 命令示例 | 说明 |
+| --- | --- | --- |
+| 交互主菜单 | `claudedock` 或 `claudedock menu` | 交互终端无参运行自动进入菜单 |
+| 常用工作目录 | `claudedock workdir list [--json]`<br>`claudedock workdir add /path/to/dir [--create]`<br>`claudedock workdir remove <path\|序号>` | 增删查工作目录（`--create` 自动创建不存在的目录） |
+| 远程 Hub 与设备 | `claudedock hub status [--json]`<br>`claudedock hub set --url wss://your-hub/agent --token <DEVICE_TOKEN> --name MyVPS`<br>`claudedock hub set --launcher tmux --allow-any-dir false`<br>`claudedock hub set --mirror https://ghfast.top/`（清空用 `--clear-mirror`） | 配置 Hub 地址、设备令牌、设备名、会话载体、更新镜像，守护进程 3 秒内自动热加载 |
+| 飞书 / Telegram 通道 | `claudedock channel status [--json]`<br>`claudedock channel set-feishu --app-id cli_xxx --app-secret <SECRET>`<br>`claudedock channel set-telegram --token <BOT_TOKEN> [--proxy http://127.0.0.1:7890]`<br>`claudedock channel bind-code [--json]`<br>`claudedock channel disable <feishu\|telegram>`<br>`claudedock channel unbind <feishu\|telegram>` | 配置应用后会自动生成一次性绑定码（`/bind <码>`）；多台设备请各自使用独立机器人 |
+| 手机配对链接 | `claudedock pair`<br>`claudedock pair --qr`<br>`claudedock pair --rotate` | 输出 E2EE 配对链接、终端打印二维码或轮换密钥使旧链接失效 |
+| 会话管理 | `claudedock open --cwd /path/to/dir [--continue]`<br>`claudedock sessions [--json]` | 打开/继续指定目录会话；列出活动会话（Linux 同时显示 `tmux: cd-<短ID>`） |
+| 守护进程与自启 | `claudedock daemon` / `daemon stop` / `daemon restart`<br>`claudedock autostart on\|off\|status` | 管理后台常驻进程与 Windows Startup / Linux systemd 开机自启 |
+| 自更新与诊断 | `claudedock update [--check] [--core] [--product] [--all] [--mirror <url>]`<br>`claudedock doctor`<br>`claudedock selftest` | 检查或执行自更新；全面诊断 Hub / Claude / 通道状态；离线自检 |
 
 ## 自托管 Hub 部署
 

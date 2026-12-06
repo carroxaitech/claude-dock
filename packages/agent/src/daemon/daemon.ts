@@ -149,6 +149,7 @@ export async function startDaemon(opts: { home?: string; config?: DockConfig; co
   const effectiveLauncher = env.launcher ?? cfg.launcher;
   const claimed = await claimLocalServer(home, {
     getHealth: () => ({ hub: hubLink.state, sessions: registry.sessionCount }),
+    getSessions: () => registry.listSessions(),
     onHostMessage: (ws: HostWs, msg: unknown) => {
       // 同步看门狗的 claudePid 记录（宿主显式或 ws 绑定）
       try {

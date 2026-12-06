@@ -30,6 +30,7 @@ export interface FileSendResponse {
 
 export interface LocalServerHandlers {
   getHealth: () => LocalHealthInfo;
+  getSessions?: () => unknown[];
   onHostMessage?: (ws: HostWs, msg: unknown) => void;
   onHostClose?: (ws: HostWs) => void;
   onOpen?: (body: { cwd: string; continueLast: boolean; origin: string }) => Promise<{ ok: boolean; code?: string; sessionId?: string; message?: string }>;
@@ -78,6 +79,10 @@ export function createLocalServer(opts: {
         if (req.method === "GET" && url.pathname === "/local/health") {
           const h = handlers.getHealth();
           return json(200, { ok: true, version: APP_VERSION, pid: process.pid, hub: h.hub, sessions: h.sessions });
+        }
+        if (req.method === "GET" && url.pathname === "/local/sessions") {
+          const sessions = handlers.getSessions ? handlers.getSessions() : [];
+          return json(200, { ok: true, sessions });
         }
         if (req.method === "POST" && url.pathname === "/local/open") {
           const body = (await req.json().catch(() => null)) as { cwd?: unknown; continueLast?: unknown; origin?: unknown } | null;

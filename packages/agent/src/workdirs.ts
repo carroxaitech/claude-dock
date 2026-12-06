@@ -5,7 +5,7 @@
  */
 import { existsSync } from "node:fs";
 import { loadRawConfig, saveConfig } from "./config";
-import { ensureIni, INI_SEED_LINES, iniAddWorkDirLines, iniLastWorkDir, iniSetLastLines, iniWorkDirs, parseIni, readAllLines, writeAllLines } from "./ini";
+import { ensureIni, INI_SEED_LINES, iniAddWorkDirLines, iniLastWorkDir, iniRemoveWorkDirLines, iniSetLastLines, iniWorkDirs, parseIni, readAllLines, writeAllLines } from "./ini";
 import { loadProduct, productPath, type LoadedProduct } from "./product";
 
 // ---------------- 对外接口：按模式分派 ----------------
@@ -43,6 +43,33 @@ export function addWorkDir(home: string, path: string, store: WorkDirStore = wor
   }
   ensureIni(store.iniPath);
   writeAllLines(store.iniPath, iniAddWorkDirLines(readAllLines(store.iniPath), path));
+}
+/** 移除常用目录（支持按 1 基序号或路径匹配），返回实际移除的路径；未找到返回 null */
+export function removeWorkDir(home: string, target: string, store: WorkDirStore = workDirStore(home)): string | null {
+  const dirs = listWorkDirs(home, store);
+  const t = target.trim();
+  if (!t) return null;
+  let resolved: string | undefined;
+  if (/^\d+$/.test(t)) {
+    const idx = Number.parseInt(t, 10) - 1;
+    if (idx >= 0 && idx < dirs.length) resolved = dirs[idx];
+  } else {
+    const eq = (a: string, b: string) => (process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b);
+    resolved = dirs.find((d) => eq(d.trim(), t));
+  }
+  if (!resolved) return null;
+  if (store.mode === "config") {
+    const raw = loadRawConfig(home);
+    const eq = (a: string, b: string) => (process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b);
+    const idx = raw.workDirs.findIndex((d) => eq(d.trim(), resolved!));
+    if (idx < 0) return null;
+    raw.workDirs.splice(idx, 1);
+    saveConfig(home, raw);
+    return resolved;
+  }
+  if (!existsSync(store.iniPath)) return null;
+  writeAllLines(store.iniPath, iniRemoveWorkDirLines(readAllLines(store.iniPath), resolved));
+  return resolved;
 }
 export function setLastWorkDir(home: string, path: string, store: WorkDirStore = workDirStore(home)): void {
   if (store.mode === "config") return;

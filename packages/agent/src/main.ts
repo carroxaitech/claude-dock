@@ -3,29 +3,63 @@ import { ensureIdentity, rotateIdentity } from "./identity";
 import { homeDir } from "./paths";
 import { APP_VERSION } from "./main-shared";
 export { APP_VERSION };
-export const COMMANDS = ["daemon", "session", "menu", "launch", "open", "pair", "doctor", "selftest", "autostart", "hook-forward", "mcp-bridge", "update"] as const;
+export const COMMANDS = [
+  "daemon",
+  "session",
+  "menu",
+  "launch",
+  "open",
+  "sessions",
+  "workdir",
+  "hub",
+  "channel",
+  "pair",
+  "doctor",
+  "selftest",
+  "autostart",
+  "hook-forward",
+  "mcp-bridge",
+  "update",
+] as const;
 export type Command = (typeof COMMANDS)[number];
 
 export function helpText(): string {
   return [
     `claudedock ${APP_VERSION}`,
-    "Usage: claudedock <command> [args]",
+    "Usage: claudedock [command] [args]（交互终端直接运行 claudedock 将打开菜单）",
     "Commands:",
-    "  daemon       常驻守护进程（daemon stop | daemon restart）",
-    "  session      会话宿主",
-    "  menu         交互菜单",
+    "  menu         交互菜单（终端无参运行默认进入）",
     "  launch       产品启动界面（产品模式的 start.bat 调用；通用包等同 menu）",
-    "  open         打开会话",
-    "  pair         显示/轮换访问链接 (pair --rotate)",
-    "  doctor       诊断",
-    "  selftest     自检",
-    "  autostart    开机自启管理",
-    "  update       检查或执行自更新 (update --check | --core | --product | --all)",
-    "  hook-forward SessionStart command hook 转发 (--url <url>)",
-    "  mcp-bridge   会话内置 MCP stdio 桥接（暴露 send_file 工具）",
+    "  workdir      常用工作目录管理（list | add <path> [--create] | remove <path|index>）",
+    "  hub          远程 Hub 与设备配置（status | set --url ... --token ... --name ... --launcher ...）",
+    "  channel      飞书 / Telegram 通道管理（status | set-feishu | set-telegram | disable | bind-code | unbind）",
+    "  pair         显示/轮换配对链接（pair [--qr] [--rotate]）",
+    "  open         打开会话（open --cwd <dir> [--continue]）",
+    "  sessions     查看当前活动会话列表（sessions [--json]）",
+    "  daemon       常驻守护进程（daemon | daemon stop | daemon restart）",
+    "  autostart    开机自启管理（autostart on|off|status）",
+    "  update       检查或执行自更新（update [--check] [--core] [--product] [--all] [--mirror <url>]）",
+    "  doctor       全面诊断（Hub / Claude / 通道 / 守护进程）",
+    "  selftest     快速自检（不连网）",
+    "  session      会话宿主（内部调用）",
+    "  hook-forward SessionStart command hook 转发（内部调用）",
+    "  mcp-bridge   会话内置 MCP stdio 桥接（内部调用）",
     "  --version    显示版本",
   ].join("\n");
 }
+const BOOLEAN_FLAGS = new Set([
+  "create",
+  "json",
+  "rotate",
+  "qr",
+  "continue",
+  "check",
+  "core",
+  "product",
+  "all",
+  "clear-mirror",
+  "spawn-hidden",
+]);
 export function parseArgs(argv: string[]): { command: string; args: string[]; flags: Record<string, string | boolean> } {
   const [command = "", ...rest] = argv;
   const args: string[] = [];
@@ -35,8 +69,11 @@ export function parseArgs(argv: string[]): { command: string; args: string[]; fl
     if (a.startsWith("--")) {
       const eq = a.indexOf("=");
       if (eq > 2) flags[a.slice(2, eq)] = a.slice(eq + 1);
-      else if (rest[i + 1] && !rest[i + 1]!.startsWith("--")) flags[a.slice(2)] = rest[++i]!;
-      else flags[a.slice(2)] = true;
+      else {
+        const key = a.slice(2);
+        if (!BOOLEAN_FLAGS.has(key) && rest[i + 1] && !rest[i + 1]!.startsWith("--")) flags[key] = rest[++i]!;
+        else flags[key] = true;
+      }
     } else args.push(a);
   }
   return { command, args, flags };
@@ -105,7 +142,24 @@ async function cmdOpen(flags: Record<string, string | boolean>): Promise<number>
 export async function run(argv: string[]): Promise<number> {
   const { command, args, flags } = parseArgs(argv);
   if (command === "--version" || command === "-v" || command === "version") { console.log(APP_VERSION); return 0; }
-  if (command === "--help" || command === "-h" || command === "help" || command === "") { console.log(helpText()); return command === "" ? 2 : 0; }
+  if (command === "--help" || command === "-h" || command === "help") { console.log(helpText()); return 0; }
+  if (command === "") {
+    if (process.stdin.isTTY && process.stdout.isTTY) {
+      let hasProduct = false;
+      try {
+        const { loadProduct } = await import("./product");
+        hasProduct = loadProduct(homeDir()) !== null;
+      } catch { hasProduct = false; }
+      if (hasProduct) {
+        const { runLaunch } = await import("./menu/launch");
+        return runLaunch();
+      }
+      const { runMenu } = await import("./menu/menu");
+      return runMenu();
+    }
+    console.log(helpText());
+    return 2;
+  }
   if (!(COMMANDS as readonly string[]).includes(command)) { console.error(helpText()); return 2; }
   switch (command as Command) {
     case "daemon": {
@@ -169,6 +223,22 @@ export async function run(argv: string[]): Promise<number> {
     }
     case "pair": return cmdPair(flags);
     case "open": return cmdOpen(flags);
+    case "workdir": {
+      const { cmdWorkdir } = await import("./cli-commands");
+      return cmdWorkdir(args, flags);
+    }
+    case "hub": {
+      const { cmdHub } = await import("./cli-commands");
+      return cmdHub(args, flags);
+    }
+    case "channel": {
+      const { cmdChannel } = await import("./cli-commands");
+      return cmdChannel(args, flags);
+    }
+    case "sessions": {
+      const { cmdSessions } = await import("./cli-commands");
+      return cmdSessions(flags);
+    }
     case "menu": {
       const { runMenu } = await import("./menu/menu");
       return runMenu();
