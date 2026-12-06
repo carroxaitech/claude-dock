@@ -25,11 +25,13 @@ export function validateCwd(cwd: string, workDirs: string[], allowAnyDir: boolea
   if (!existsSync(resolved)) return { ok: false, code: "bad_cwd", message: "cwd not found" };
   try { if (!statSync(resolved).isDirectory()) return { ok: false, code: "bad_cwd", message: "cwd not directory" }; } catch { return { ok: false, code: "bad_cwd", message: "cwd not found" }; }
   if (!allowAnyDir) {
-    const target = resolved.toLowerCase();
+    const norm = (p: string) => (process.platform === "win32" ? p.toLowerCase() : p);
+    const target = norm(resolved);
     const inside = workDirs.some((w) => {
-      const base = resolve(w).toLowerCase();
-      return target === base || target.startsWith(base + sep.toLowerCase());
-    }) || exactDirs.some((w) => resolve(w).toLowerCase() === target);
+      const base = norm(resolve(w));
+      const prefix = base.endsWith(sep) ? base : base + sep;
+      return target === base || target.startsWith(prefix);
+    }) || exactDirs.some((w) => norm(resolve(w)) === target);
     if (!inside) return { ok: false, code: "bad_cwd", message: "cwd outside workDirs" };
   }
   return { ok: true, cwd: resolved };
@@ -85,10 +87,12 @@ export function buildStartCommandLine(opts: { shell: string; encoded: string }):
 
 export type WhichFn = (name: string) => string | null;
 
-/** where.exe 检测：返回第一个路径，没有则 null */
-export function whichExe(name: string): string | null {
+/** 跨平台查找可执行文件：Windows 走 where.exe，Linux/macOS 走 which */
+export function whichExe(name: string, platform: NodeJS.Platform = process.platform): string | null {
   try {
-    const out = runHidden(["where.exe", name]).stdout.split(/\r?\n/)[0]?.trim();
+    const r = runHidden(platform === "win32" ? ["where.exe", name] : ["which", name]);
+    if (r.exitCode !== 0) return null;
+    const out = r.stdout.split(/\r?\n/)[0]?.trim();
     return out ? out : null;
   } catch { return null; }
 }
@@ -119,11 +123,51 @@ export function shellExe(kind: ShellKind, which: WhichFn): string {
   return kind === "pwsh" ? "pwsh.exe" : `${process.env.SystemRoot ?? "C:\\Windows"}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`;
 }
 
-export type WindowLaunch = { kind: "wt"; exe: string; argv: string[] } | { kind: "start"; line: string };
+export type WindowLaunch =
+  | { kind: "wt"; exe: string; argv: string[] }
+  | { kind: "start"; line: string }
+  | { kind: "tmux"; exe: string; argv: string[]; sessionName: string; cwd: string; env: Record<string, string> }
+  | { kind: "headless"; exe: string; argv: string[]; cwd: string; env: Record<string, string> };
 export type ExecWindowFn = (launch: WindowLaunch) => void;
 
-/** 默认窗口执行：wt 直接 spawn；start 必须手工拼整行 + windowsVerbatimArguments（蓝图注记） */
+/** Linux tmux 会话名：cd-<前8位短ID>，方便用户 SSH 后 `tmux attach -t cd-xxxxxxxx` 接管 */
+export function tmuxSessionName(sessionId: string): string {
+  const short = sessionId.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 8) || "session";
+  return `cd-${short}`;
+}
+
+/** 构造 tmux 后台启动参数（兼容 tmux 2.x/3.x，显式通过 env 透传 CLAUDEDOCK_* 变量） */
+export function buildTmuxArgs(opts: {
+  sessionName: string; cwd: string; selfCmd: string[]; sessionArgs: string[];
+  env: Record<string, string | undefined>;
+}): string[] {
+  const envAssigns: string[] = [];
+  for (const k of Object.keys(opts.env).filter((x) => x.startsWith("CLAUDEDOCK_") || x.startsWith("FAKE_")).sort()) {
+    const v = opts.env[k];
+    if (typeof v === "string") envAssigns.push(`${k}=${v}`);
+  }
+  return [
+    "new-session", "-d", "-s", opts.sessionName, "-x", "120", "-y", "40", "-c", opts.cwd,
+    ...(envAssigns.length > 0 ? ["env", ...envAssigns] : []),
+    ...opts.selfCmd, ...opts.sessionArgs,
+  ];
+}
+
+/** 默认窗口执行：Windows 走 wt / cmd start；Linux 走 tmux new-session -d 或 headless detached spawn */
 export function defaultExecWindow(launch: WindowLaunch): void {
+  if (launch.kind === "tmux") {
+    const r = Bun.spawnSync([launch.exe, ...launch.argv], { cwd: launch.cwd, env: launch.env, stdout: "pipe", stderr: "pipe" });
+    if (r.exitCode !== 0) {
+      const err = new TextDecoder().decode(r.stderr).trim();
+      throw new Error(`tmux exited ${r.exitCode}${err ? `: ${err}` : ""}`);
+    }
+    return;
+  }
+  if (launch.kind === "headless") {
+    const child = spawn(launch.exe, launch.argv, { cwd: launch.cwd, env: launch.env, detached: true, stdio: "ignore" });
+    child.unref();
+    return;
+  }
   // P18-S7：会话窗口用登录环境（新版 WT 的新标签会继承调用者环境），不把守护进程碰巧带着的变量传下去
   const env = sessionBaseEnv(process.env);
   if (launch.kind === "wt") {
@@ -158,6 +202,8 @@ export interface LauncherOptions {
   checkClaude?: (config: DockConfig) => string | null;
   /** 注入模型档案检查（测试用；默认读产品的 profile，P19-S3） */
   checkProfile?: (home: string) => string | null;
+  /** 注入操作系统平台（测试用；默认 process.platform） */
+  platform?: NodeJS.Platform;
 }
 
 export const CLAUDE_NOT_FOUND_MESSAGE = `claude_not_found：未找到 Claude Code，安装方式：${CLAUDE_INSTALL_HINT}`;
@@ -234,15 +280,45 @@ export class Launcher {
   }
 
   private async openWindow(sessionId: string, cwd: string, req: OpenSessionRequest): Promise<OpenSessionResult> {
-    const which = this.opts.which ?? whichExe;
+    const platform = this.opts.platform ?? process.platform;
+    const which = this.opts.which ?? ((n: string) => whichExe(n, platform));
     const exec = this.opts.execWindow ?? defaultExecWindow;
+    const mode = this.mode;
+
+    // Linux / macOS（或显式指定 tmux / headless）：默认优先 tmux，未装 tmux 时自动退回 headless 纯后台
+    if (platform !== "win32" || mode === "tmux" || mode === "headless") {
+      const selfCmd = this.opts.selfCmd ?? selfCommand();
+      const sessionArgs = ["session", "--host-id", sessionId, "--cwd", cwd, "--origin", req.origin, ...(req.continueLast ? ["--continue"] : [])];
+      const baseEnv: Record<string, string> = {};
+      for (const [k, v] of Object.entries(this.opts.envVars ?? process.env)) if (v !== undefined) baseEnv[k] = v;
+      baseEnv.CLAUDEDOCK_HOME = this.opts.home;
+      try {
+        const tmuxExe = mode === "tmux" || mode === "auto" ? which("tmux") : null;
+        if (mode === "tmux" || (mode === "auto" && tmuxExe)) {
+          const exe = tmuxExe ?? "tmux";
+          const sessionName = tmuxSessionName(sessionId);
+          const argv = buildTmuxArgs({ sessionName, cwd, selfCmd, sessionArgs, env: baseEnv });
+          log("info", "launcher", "open session", { terminal: "tmux", tmuxSession: sessionName });
+          exec({ kind: "tmux", exe, argv, sessionName, cwd, env: baseEnv });
+        } else {
+          log("info", "launcher", "open session", { terminal: "headless" });
+          exec({ kind: "headless", exe: selfCmd[0]!, argv: [...selfCmd.slice(1), ...sessionArgs], cwd, env: baseEnv });
+        }
+      } catch (e) {
+        log("warn", "launcher", "session launch failed", { error: String(e).slice(0, 160) });
+        return { ok: false, code: "launch_failed", message: `session launch failed: ${String((e as Error)?.message ?? e).slice(0, 120)}` };
+      }
+      const ok = await this.waitHello(sessionId, () => false);
+      if (!ok) return { ok: false, code: "launch_failed", message: "host hello timeout" };
+      return { ok: true, sessionId };
+    }
+
     const cmdText = buildSessionCmdText({
       cwd, sessionId, origin: req.origin, continueLast: req.continueLast,
       selfCmd: this.opts.selfCmd ?? selfCommand(), env: this.opts.envVars ?? process.env,
     });
     const encoded = encodeCmdText(cmdText);
     try {
-      const mode = this.mode;
       const term = mode === "wt" || mode === "auto" ? findTerminal(which, this.opts.appDir) : null;
       if (mode === "wt" || (mode === "auto" && term)) {
         log("info", "launcher", "open window", { terminal: term?.source ?? "wt.exe" });

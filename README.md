@@ -41,21 +41,35 @@
 
 - `packages/shared`：通信协议与端到端加解密
 - `packages/hub`：轻量自托管中转服务（托管 Web 静态资源、WebSocket 转发与鉴权白名单更新中转）
-- `packages/agent`：Windows 本机守护进程、ConPTY 会话宿主、文件服务、聊天通道与双轨自更新
+- `packages/agent`：Windows / Linux 跨平台守护进程、伪终端会话宿主（ConPTY / POSIX PTY）、文件服务、聊天通道与双轨自更新
 - `packages/web`：手机端 PWA（React + Vite）
 - `deploy/`：systemd 与 Nginx 部署模板
 - `tools/`：打包、验包与产品发布工具
 
 ## 快速使用（客户端）
 
-从 [Releases](https://github.com/carroxaitech/claude-dock/releases/latest) 免登录下载（Windows x64）：
+### Windows PC（x64）
+
+从 [Releases](https://github.com/carroxaitech/claude-dock/releases/latest) 免登录下载：
 
 - `claudedock-v*-win-x64.zip`：标准版（需本机已装 Windows Terminal 或 PowerShell）
 - `claudedock-v*-win-x64-wt.zip`：自带 Windows Terminal Preview 便携版
 
-1. 解压后，将 `config.json.example` 复制为 `config.json`（首次运行 `start.bat` 也会自动复制）。
-2. 填入你的自托管 Hub 地址与设备令牌（详见 [docs/CONFIG.md](docs/CONFIG.md)）。
-3. 双击 `start.bat` 启动菜单，扫码即可在手机浏览器配对；按 `m` 配置飞书/Telegram，按 `u` 检查并更新到最新 Release。
+1. 解压后，双击 `start.bat` 自动生成 `config.json`（不覆盖已有配置）。
+2. 在菜单按 `h` 填入自托管 Hub 地址与设备令牌（详见 [docs/CONFIG.md](docs/CONFIG.md)），按 `a` 添加工作目录，按 `q` 扫码配对手机浏览器；按 `m` 绑定飞书/Telegram，按 `u` 检查并更新。
+
+### Linux VPS（x64，无 PC 24/7 全天候运行）
+
+在已安装 Linux 版 Claude Code 的 VPS 上（建议使用普通非 root 用户，因为 Linux 版 Claude Code 禁止在 `root` 下使用 `--dangerously-skip-permissions`）执行一行安装：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/carroxaitech/claude-dock/main/install-linux.sh | bash
+```
+
+1. 运行 `claudedock menu`：按 `h` 配 Hub、按 `a` 加云端工作目录、按 `m` 绑定飞书/Telegram、按 `q` 在 SSH 终端直接扫码配对。
+2. 按 `s`（或 `claudedock autostart on`）开启 `systemd` 常驻守护后即可关闭 SSH，全天候通过手机浏览器 / 飞书 / Telegram 操作。
+3. 会话载体默认 `auto`：**已装 `tmux` 时自动在 `tmux` 后台运行**（需要人工介入时 SSH 执行 `tmux attach -t cd-<短ID>` 即可双端并行），未装 `tmux` 时自动退回 `headless` 纯后台运行。
+4. 后续升级执行 `claudedock update` 或在菜单按 `u` 即可原子替换二进制。
 
 ## 自托管 Hub 部署
 

@@ -1,6 +1,7 @@
 import { test, expect, afterAll } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { APP_VERSION } from "../src/main-shared";
 import { runDoctor, runSelftest, terminalCheckDetail } from "../src/doctor";
 import { tmpDir, cleanupDir } from "./util";
 
@@ -60,7 +61,7 @@ test("P11-S4 selftest：不联网自检通过/配置坏时失败", async () => {
   writeCfg(home, {});
   const ok = await runSelftest(home, { ptyCheckFn: async () => true });
   expect(ok.exitCode).toBe(0);
-  expect(ok.lines.join("\n")).toContain("1.2.0");
+  expect(ok.lines.join("\n")).toContain(APP_VERSION);
   const home2 = tmpDir("selftest-bad"); dirs.push(home2);
   writeFileSync(join(home2, "config.json"), "{bad json", "utf8");
   const bad = await runSelftest(home2, { ptyCheckFn: async () => true });

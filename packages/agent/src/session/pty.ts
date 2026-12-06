@@ -18,6 +18,9 @@ interface BunTerminal {
 }
 
 function isPidAlive(pid: number): boolean {
+  if (process.platform !== "win32") {
+    try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException)?.code === "EPERM"; }
+  }
   try {
     const out = runHidden(["tasklist", "/FI", `PID eq ${pid}`, "/FO", "CSV", "/NH"]).stdout;
     for (const line of out.split(/\r?\n/)) {
@@ -107,7 +110,12 @@ export function spawnPtySystem(cmd: string[], opts: { cwd: string; env: Record<s
       killTimer = setTimeout(() => {
         killTimer = null;
         if (!exited && isPidAlive(pid)) {
-          try { runHidden(["taskkill", "/PID", String(pid), "/T", "/F"]); } catch { /* ignore */ }
+          if (process.platform !== "win32") {
+            try { process.kill(-pid, "SIGKILL"); } catch { /* ignore */ }
+            try { process.kill(pid, "SIGKILL"); } catch { /* ignore */ }
+          } else {
+            try { runHidden(["taskkill", "/PID", String(pid), "/T", "/F"]); } catch { /* ignore */ }
+          }
         }
       }, 2000);
       // 不让定时器拖住进程退出

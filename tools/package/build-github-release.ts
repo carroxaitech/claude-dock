@@ -131,6 +131,28 @@ async function main(): Promise<void> {
   const hubZipBytes = zipSync(hubFiles, { level: 6 });
   writeFileSync(join(outDir, hubName), hubZipBytes);
 
+  // Asset 5: Linux x64 独立 Agent 包（适用于无 PC / 全天候云端 Linux VPS）
+  const linuxAgentBin = join(stage, "claudedock");
+  const linuxAgentBuild = Bun.spawnSync([
+    process.execPath, "build", "--compile", "--target=bun-linux-x64",
+    join(SRC, "packages", "agent", "src", "main.ts"),
+    "--outfile", linuxAgentBin,
+  ], { cwd: SRC, stdout: "inherit", stderr: "inherit" });
+  if (linuxAgentBuild.exitCode !== 0) process.exit(linuxAgentBuild.exitCode ?? 1);
+
+  const linuxAgentFiles: Record<string, Uint8Array> = {
+    "claudedock": new Uint8Array(readFileSync(linuxAgentBin)),
+    "config.json.example": configExample,
+    "README.md": readmeBytes,
+  };
+  const agentServicePath = join(SRC, "deploy", "claudedock-agent.service");
+  if (existsSync(agentServicePath)) {
+    linuxAgentFiles["deploy/claudedock-agent.service"] = new Uint8Array(readFileSync(agentServicePath));
+  }
+  const linuxAgentName = `claudedock-agent-${tag}-linux-x64.zip`;
+  const linuxAgentZipBytes = zipSync(linuxAgentFiles, { level: 6 });
+  writeFileSync(join(outDir, linuxAgentName), linuxAgentZipBytes);
+
   const dlUrl = (name: string) => `https://github.com/${repo}/releases/download/${tag}/${name}`;
   const manifest = {
     schema: 1,
@@ -143,6 +165,7 @@ async function main(): Promise<void> {
     ...(minVersion ? { minVersion } : {}),
     assets: {
       core: { name: coreName, url: dlUrl(coreName), size: coreZipBytes.byteLength, sha256: sha256(coreZipBytes) },
+      agentLinux: { name: linuxAgentName, url: dlUrl(linuxAgentName), size: linuxAgentZipBytes.byteLength, sha256: sha256(linuxAgentZipBytes) },
       standard: { name: stdName, url: dlUrl(stdName), size: stdZipBytes.byteLength, sha256: sha256(stdZipBytes) },
       wt: { name: wtName, url: dlUrl(wtName), size: wtZipBytes.byteLength, sha256: sha256(wtZipBytes) },
       hub: { name: hubName, url: dlUrl(hubName), size: hubZipBytes.byteLength, sha256: sha256(hubZipBytes) },

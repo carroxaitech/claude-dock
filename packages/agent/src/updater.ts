@@ -6,12 +6,13 @@
  * - 严格保护用户配置（profiles/*.cfg、data/config.json、data/state/、launcher.config.ini、core/terminal/）永不覆盖。
  */
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { unzipSync } from "fflate";
 import { isHubConfigured, loadConfig, type DockConfig } from "./config";
 import { ensureDaemon, stopDaemon } from "./daemon/daemon";
 import { APP_VERSION } from "./main-shared";
+import { isCompiled } from "./paths";
 import { loadProduct, type LoadedProduct } from "./product";
 
 export const DEFAULT_CORE_REPO = "carroxaitech/claude-dock";
@@ -37,6 +38,7 @@ export interface ReleaseManifest {
   minVersion?: string;
   assets: {
     core?: ReleaseAssetInfo;
+    agentLinux?: ReleaseAssetInfo;
     config?: ReleaseAssetInfo;
     standard?: ReleaseAssetInfo;
     wt?: ReleaseAssetInfo;
@@ -364,7 +366,11 @@ export async function checkForUpdates(home: string, deps: UpdateDeps = {}): Prom
     }
   };
 
-  const corePromise = checkOne(info.coreRepo, APP_VERSION, (m) => m.assets.core ?? m.assets.standard);
+  const corePromise = checkOne(
+    info.coreRepo,
+    APP_VERSION,
+    (m) => (process.platform === "linux" ? (m.assets.agentLinux ?? m.assets.core) : (m.assets.core ?? m.assets.standard)),
+  );
   const productPromise = info.productRepo
     ? checkOne(info.productRepo, info.productVersion, (m) => m.assets.config)
     : Promise.resolve(undefined);
@@ -447,17 +453,24 @@ export async function applyCoreUpdate(
     return null;
   };
 
-  const exeName = info.lp?.product.exeName || "claudedock.exe";
-  const exeBytes = findEntry(exeName) ?? findEntry("claudedock.exe");
+  const isPosix = process.platform !== "win32";
+  const exeName = isPosix
+    ? (isCompiled() ? basename(process.execPath) : "claudedock")
+    : (info.lp?.product.exeName || "claudedock.exe");
+  const exeBytes = isPosix
+    ? (findEntry(exeName) ?? findEntry("claudedock") ?? findEntry("claudedock-agent"))
+    : (findEntry(exeName) ?? findEntry("claudedock.exe"));
   if (!exeBytes) throw new Error("核心更新包中缺少主程序可执行文件");
-  const conptyBytes = findEntry("conpty.dll");
-  const openConsoleBytes = findEntry("OpenConsole.exe");
+  const conptyBytes = isPosix ? null : findEntry("conpty.dll");
+  const openConsoleBytes = isPosix ? null : findEntry("OpenConsole.exe");
   const noticeBytes = findEntry("THIRD_PARTY_NOTICES.txt");
 
   deps.onProgress?.("正在停止后台守护进程并热替换核心…");
   await (deps.stopDaemonFn ?? stopDaemon)(home);
 
-  const coreDir = info.lp ? join(info.lp.root, "core") : home;
+  const coreDir = info.lp
+    ? join(info.lp.root, "core")
+    : (isPosix && isCompiled() ? dirname(process.execPath) : home);
   const backupBase = info.lp ? join(info.lp.root, "temp") : join(home, "state", "temp");
   cleanupOldCoreBackups(backupBase);
   const backupDir = join(backupBase, `old-core-${targetVersion}-${Date.now().toString(36)}`);
@@ -469,19 +482,34 @@ export async function applyCoreUpdate(
   if (openConsoleBytes) toSwap.push({ name: "OpenConsole.exe", data: openConsoleBytes });
   if (noticeBytes) toSwap.push({ name: "THIRD_PARTY_NOTICES.txt", data: noticeBytes });
 
-  // Windows 下允许把正在运行的 exe / dll 重命名移到备份目录，避免破坏已打开的会话窗口
-  for (const item of toSwap) {
-    const target = join(coreDir, item.name);
-    if (existsSync(target)) {
-      renameSync(target, join(backupDir, item.name));
-    }
-  }
   const updatedFiles: string[] = [];
   const versionHashes: Array<{ name: string; sha256: string }> = [];
-  for (const item of toSwap) {
-    writeFileSync(join(coreDir, item.name), item.data);
-    updatedFiles.push(item.name);
-    versionHashes.push({ name: item.name, sha256: sha256Hex(item.data) });
+  if (isPosix) {
+    // POSIX 下在同目录写入临时文件并原子 rename 覆盖，避免跨文件系统 EXDEV 且不影响正在运行的进程
+    for (const item of toSwap) {
+      const target = join(coreDir, item.name);
+      const tmp = join(coreDir, `.${item.name}.new-${Date.now().toString(36)}`);
+      writeFileSync(tmp, item.data);
+      if (item.name === exeName) {
+        try { chmodSync(tmp, 0o755); } catch { /* ignore */ }
+      }
+      renameSync(tmp, target);
+      updatedFiles.push(item.name);
+      versionHashes.push({ name: item.name, sha256: sha256Hex(item.data) });
+    }
+  } else {
+    // Windows 下允许把正在运行的 exe / dll 重命名移到备份目录，避免破坏已打开的会话窗口
+    for (const item of toSwap) {
+      const target = join(coreDir, item.name);
+      if (existsSync(target)) {
+        renameSync(target, join(backupDir, item.name));
+      }
+    }
+    for (const item of toSwap) {
+      writeFileSync(join(coreDir, item.name), item.data);
+      updatedFiles.push(item.name);
+      versionHashes.push({ name: item.name, sha256: sha256Hex(item.data) });
+    }
   }
   if (info.lp) {
     writeFileSync(join(coreDir, "CORE_VERSION.txt"), buildCoreVersionFile(info.lp.product.id, targetVersion, versionHashes), "utf8");

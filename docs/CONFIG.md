@@ -28,7 +28,7 @@
 | `deviceName` | 手机端显示的设备名，留空自动取本机主机名 |
 | `workDirs` | 允许从手机新建会话与浏览文件的常用工作目录列表（产品模式下改由 `launcher.config.ini` 管理） |
 | `allowAnyDir` | 是否放开浏览本机任意目录（默认 `false`，敏感密钥路径始终硬拦截） |
-| `launcher` | 终端拉起方式：`auto` / `wt` / `pwsh` / `powershell` |
+| `launcher` | 会话载体：Windows 支持 `auto` / `wt` / `pwsh` / `powershell`；Linux 支持 `auto`（优先 `tmux`，未装自动退回 `headless`）/ `tmux` / `headless` |
 | `e2e` | 是否启用浏览器与本机端到端加密（默认 `true`） |
 | `updateMirror` | 可选 GitHub 下载镜像前缀（如 `https://mirror.example.com/`）；留空时，已配置有效 Hub 会自动优先经 Hub `/updates/` 鉴权中转拉取，否则直连 GitHub 并自动识别 Windows 系统代理 |
 

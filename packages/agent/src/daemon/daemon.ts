@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { statSync } from "node:fs";
+import { hostname } from "node:os";
 import type { BrowserMsg } from "@claudedock/shared";
 import { loadConfig, writeAccessUrl, type DockConfig } from "../config";
 import { getEnv } from "../env";
@@ -32,7 +33,7 @@ export type DaemonHandle = {
 } | { alreadyRunning: true; home: string };
 
 export function deviceName(cfg: DockConfig): string {
-  return cfg.deviceName || process.env.COMPUTERNAME || "Claude Dock";
+  return cfg.deviceName || process.env.COMPUTERNAME || hostname() || "Claude Dock";
 }
 
 /** 热加载判据：config.json 的修改时间；产品模式再加 product.json 与 ini（P19-S2） */
@@ -271,7 +272,8 @@ export function spawnDaemonHidden(home?: string): void {
   const h = home ?? homeDir();
   const cmd = [...selfCommand(), "daemon"];
   const child = spawn(cmd[0]!, cmd.slice(1), {
-    detached: true, stdio: "ignore", windowsHide: true,
+    detached: true, stdio: "ignore",
+    ...(process.platform === "win32" ? { windowsHide: true } : {}),
     env: { ...process.env, CLAUDEDOCK_HOME: h },
   });
   child.unref();

@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { hostname, userInfo } from "node:os";
 import { atomicWriteFileSync } from "./atomic-write";
 import { identityPath, localPath, stateDir } from "./paths";
 import { runHidden } from "./proc";
@@ -30,8 +31,18 @@ function validField(k: keyof Identity, v: unknown): boolean {
   if (k === "e2eKey") return isB64u32(v);
   return typeof v === "string" && hex64.test(v);
 }
-/** 指纹 sha256("<MachineGuid>|<UserSID>")；取不到 MachineGuid 用 COMPUTERNAME，SID 取 whoami 第2列 */
-export function computeFingerprint(run: (cmd: string[]) => string = defaultRun): string {
+/** 指纹：Windows 为 sha256("<MachineGuid>|<UserSID>")；Linux/macOS 为 sha256("<machine-id>|<hostname>|<username>") */
+export function computeFingerprint(run: (cmd: string[]) => string = defaultRun, platform: NodeJS.Platform = process.platform): string {
+  if (platform !== "win32") {
+    let mid = "";
+    for (const p of ["/etc/machine-id", "/var/lib/dbus/machine-id"]) {
+      try { if (existsSync(p)) { mid = readFileSync(p, "utf8").trim(); if (mid) break; } } catch { /* ignore */ }
+    }
+    const host = hostname() || "unknown";
+    let user = process.env.USER ?? "";
+    try { user = userInfo().username || user; } catch { /* ignore */ }
+    return sha256HexSync(`${mid || host}|${host}|${user || "unknown"}`);
+  }
   let guid = "";
   try { const out = run(["reg", "query", "HKLM\\SOFTWARE\\Microsoft\\Cryptography", "/v", "MachineGuid"]); const m = out.match(/MachineGuid\s+REG_\w+\s+(\S+)/); guid = m?.[1] ?? ""; } catch { /* fallback */ }
   if (!guid) guid = process.env.COMPUTERNAME ?? "unknown";

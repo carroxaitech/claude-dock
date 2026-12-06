@@ -16,7 +16,7 @@ export class ConfigError extends Error {
     this.field = field;
   }
 }
-export const LAUNCHERS = ["auto", "wt", "pwsh", "powershell", "test-inline"] as const;
+export const LAUNCHERS = ["auto", "wt", "pwsh", "powershell", "tmux", "headless", "test-inline"] as const;
 export type Launcher = (typeof LAUNCHERS)[number];
 
 export interface DockConfig {

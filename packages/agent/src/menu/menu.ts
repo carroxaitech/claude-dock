@@ -17,6 +17,7 @@ export interface MenuIO {
 export type MenuAction =
   | { action: "open"; index: number }
   | { action: "add" } | { action: "inputPath" } | { action: "continueLast" }
+  | { action: "hub" } | { action: "update" }
   | { action: "qr" } | { action: "rotate" } | { action: "autostart" }
   | { action: "doctor" } | { action: "channels" } | { action: "exit" } | { action: "noop"; raw: string };
 
@@ -33,6 +34,8 @@ export function parseMenuChoice(raw: string, workDirsCount: number): MenuAction 
     case "a": return { action: "add" };
     case "p": return { action: "inputPath" };
     case "c": return { action: "continueLast" };
+    case "h": return { action: "hub" };
+    case "u": return { action: "update" };
     case "q": return { action: "qr" };
     case "r": return { action: "rotate" };
     case "s": return { action: "autostart" };
@@ -138,8 +141,8 @@ export async function runMenu(deps: MenuDeps = {}): Promise<number> {
     io.print(`守护进程：${health ? `运行中（${health.pid ?? "?"}）` : "未运行"}  Hub：${hubText}`);
     io.print(`访问链接：${link}（已保存到 state\\access-url.txt）`);
     cfg.workDirs.forEach((d, i) => io.print(`[${i + 1}] 打开会话：${d}`));
-    io.print("[a] 添加常用目录     [p] 输入路径打开（受 allowAnyDir 约束）   [c] 继续某目录上次会话");
-    io.print("[m] 绑定应用         [q] 显示二维码       [r] 更换访问链接     [s] 开机自启：开/关    [d] 诊断    [x] 退出");
+    io.print("[a] 添加常用目录     [p] 输入路径打开（受 allowAnyDir 约束）   [c] 继续某目录上次会话   [u] 检查更新");
+    io.print("[m] 绑定应用         [q] 显示二维码       [r] 更换访问链接     [h] 远程服务   [s] 开机自启   [d] 诊断   [x] 退出");
   };
   // 显示二维码：默认在控制台中临时换字体绘制，扫码后恢复字体、清屏并重新显示菜单（P17）
   const showQr = async (link: string) => {
@@ -205,6 +208,16 @@ export async function runMenu(deps: MenuDeps = {}): Promise<number> {
           const st = autostartStatus();
           if (st.enabled) { autostartOff(); io.print("开机自启：已关闭"); }
           else { autostartOn(); io.print("开机自启：已开启"); }
+          break;
+        }
+        case "hub": {
+          const { runHubSetup } = await import("./update-hub-ui");
+          await runHubSetup(home, { print: (l) => io.print(l), readLine: (p) => io.readLine(p) });
+          break;
+        }
+        case "update": {
+          const { runUpdateMenu } = await import("./update-hub-ui");
+          await runUpdateMenu(home, { print: (l) => io.print(l), readLine: (p) => io.readLine(p) });
           break;
         }
         case "channels": {

@@ -9,6 +9,9 @@ export interface WatchdogOptions {
 
 export function isPidAlive(pid: number): boolean {
   if (!Number.isInteger(pid) || pid <= 0) return false;
+  if (process.platform !== "win32") {
+    try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException)?.code === "EPERM"; }
+  }
   try {
     const out = runHidden(["tasklist", "/FI", `PID eq ${pid}`, "/FO", "CSV", "/NH"]).stdout;
     // 无匹配时 tasklist 输出 INFO: No tasks...（无引号 CSV 行）；有匹配时首列为映像名、次列 PID
@@ -20,6 +23,11 @@ export function isPidAlive(pid: number): boolean {
   } catch { return false; }
 }
 export function killPidTree(pid: number): void {
+  if (process.platform !== "win32") {
+    try { process.kill(-pid, "SIGKILL"); } catch { /* ignore */ }
+    try { process.kill(pid, "SIGKILL"); } catch { /* ignore */ }
+    return;
+  }
   try { runHidden(["taskkill", "/PID", String(pid), "/T", "/F"]); } catch { /* ignore */ }
 }
 

@@ -14,8 +14,13 @@ import { uploadsDir } from "../paths";
 const WRITE_TOOLS = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
 // 匹配 Windows 盘符绝对路径（含常见扩展名），兼容带空格或中文的路径片段（遇到引号/反引号/尖括号/换行/竖线停止）
 const WIN_PATH_RE = /[A-Za-z]:[\\/][^<>:"|?*\r\n`()\[\]]+?\.[A-Za-z0-9]{1,12}(?=[\s"'`)\],;，。！？：；]|$)/g;
+// 匹配 POSIX 绝对路径（Linux/macOS，至少两级目录如 /home/user/report.md）
+const POSIX_PATH_RE = /(?:^|[\s"'`(\[,;，。！？：；])(\/(?:[^<>:"|?*\s\r\n`()\[\],;，。！？：；]+\/)+[^<>:"|?*\s\r\n`()\[\],;，。！？：；]+\.[A-Za-z0-9]{1,12})(?=[\s"'`)\],;，。！？：；]|$)/g;
 // 忽略系统目录里偶然出现在错误堆栈中的系统文件
-const SYSTEM_PREFIXES = ["c:\\windows\\", "c:\\program files\\", "c:\\program files (x86)\\"];
+const SYSTEM_PREFIXES = [
+  "c:\\windows\\", "c:\\program files\\", "c:\\program files (x86)\\",
+  "/usr/", "/bin/", "/sbin/", "/lib/", "/lib64/", "/etc/", "/proc/", "/sys/", "/dev/",
+];
 
 function isRec(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
@@ -131,15 +136,22 @@ export class ArtifactTracker {
     const seen = new Set<string>();
     const sample = text.length > 65536 ? text.slice(0, 65536) : text;
     let m: RegExpExecArray | null;
-    WIN_PATH_RE.lastIndex = 0;
-    while ((m = WIN_PATH_RE.exec(sample)) !== null) {
-      const raw = m[0].trim();
-      const k = raw.toLowerCase();
-      if (seen.has(k)) continue;
+    const tryAdd = (raw: string) => {
+      const k = process.platform === "win32" ? raw.toLowerCase() : raw;
+      if (seen.has(k)) return;
       seen.add(k);
       const item = this.recordFile(raw, "mentioned", toolName);
       if (item) changed.push(item);
-      if (changed.length >= 20) break;
+    };
+    WIN_PATH_RE.lastIndex = 0;
+    while ((m = WIN_PATH_RE.exec(sample)) !== null && changed.length < 20) {
+      tryAdd(m[0].trim());
+    }
+    if (process.platform !== "win32" && changed.length < 20) {
+      POSIX_PATH_RE.lastIndex = 0;
+      while ((m = POSIX_PATH_RE.exec(sample)) !== null && changed.length < 20) {
+        if (m[1]) tryAdd(m[1].trim());
+      }
     }
     if (changed.length) {
       try { this.opts.onChange?.(changed); } catch { /* ignore */ }

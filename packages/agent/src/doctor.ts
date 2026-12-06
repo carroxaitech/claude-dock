@@ -25,22 +25,32 @@ export interface DoctorDeps {
   now?: () => number;
 }
 
-/** P18-S16：会话窗口用哪个终端（只在 launcher 为 auto / wt 时有意义） */
-export function terminalCheckDetail(launcher: string, pick: TerminalPick | null): { detail: string; hint: boolean } {
+/** P18-S16 / Linux：会话载体检查 */
+export function terminalCheckDetail(launcher: string, pick: TerminalPick | null, platform: NodeJS.Platform = process.platform, hasTmux?: boolean): { detail: string; hint: boolean } {
+  if (platform !== "win32") {
+    if (launcher === "headless") return { detail: "headless（纯后台无头模式）", hint: false };
+    const tmuxOk = hasTmux ?? Boolean(whichExe("tmux", platform));
+    if (tmuxOk) return { detail: "tmux（后台运行，SSH 可随时 tmux attach -t cd-<ID> 接管）", hint: false };
+    if (launcher === "tmux") return { detail: "已配置 launcher=tmux 但未找到 tmux，请安装 tmux 或改为 auto/headless", hint: true };
+    return { detail: "未安装 tmux，将使用 headless 纯后台运行（安装 tmux 后可随时 SSH 挂载查看）", hint: true };
+  }
   if (launcher !== "auto" && launcher !== "wt") return { detail: `config.json 指定 launcher=${launcher}`, hint: false };
   if (pick?.source === "system") return { detail: "Windows Terminal（电脑上已安装）", hint: false };
   if (pick?.source === "bundled") return { detail: "Windows Terminal Preview（随包便携版 terminal\\wt.exe）", hint: false };
   return { detail: "未找到 Windows Terminal，会话将在 PowerShell 窗口中打开，中文系统下可能显示错乱；建议安装 Windows Terminal Preview，或使用文件名带 -wt 的分发包", hint: true };
 }
 
-/** 伪终端自检：cmd /c echo 回读（doctor 与 selftest 共用） */
+/** 伪终端自检：Windows 用 cmd /c echo，POSIX 用 /bin/sh -c echo（doctor 与 selftest 共用） */
 export function ptySelfCheck(timeoutMs = 5000): Promise<boolean> {
   return new Promise((resolve) => {
     let out = "";
     let done = false;
     const finish = (v: boolean) => { if (!done) { done = true; resolve(v); } };
     try {
-      const pty = spawnPty(["cmd.exe", "/c", "echo cd-doctor-ok"], { cwd: process.cwd(), env: { ...process.env } as Record<string, string>, cols: 80, rows: 24 });
+      const cmd = process.platform === "win32"
+        ? ["cmd.exe", "/c", "echo cd-doctor-ok"]
+        : ["/bin/sh", "-c", "echo cd-doctor-ok"];
+      const pty = spawnPty(cmd, { cwd: process.cwd(), env: { ...process.env } as Record<string, string>, cols: 80, rows: 24 });
       pty.onData((s) => { out += s; if (out.includes("cd-doctor-ok")) finish(true); });
       pty.onExit(() => finish(out.includes("cd-doctor-ok")));
       setTimeout(() => finish(out.includes("cd-doctor-ok")), timeoutMs).unref?.();
@@ -106,11 +116,14 @@ export async function runDoctor(home: string, deps: DoctorDeps = {}): Promise<Do
     add("Claude Code", false, e instanceof ClaudeNotFoundError ? e.message : String(e).slice(0, 160));
   }
 
+  const ptyLabel = process.platform !== "win32"
+    ? "POSIX 伪终端（Bun.Terminal）"
+    : (ptyBackend() === "conpty" ? "随包新版 ConPTY" : "系统 ConPTY（未找到随包的 conpty.dll / OpenConsole.exe）");
   const ptyOk = deps.ptyCheckFn ? await deps.ptyCheckFn() : await ptySelfCheck();
-  add("伪终端", ptyOk, ptyOk ? `${ptyBackend() === "conpty" ? "随包新版 ConPTY" : "系统 ConPTY（未找到随包的 conpty.dll / OpenConsole.exe）"} echo 自检通过` : "伪终端自检失败");
+  add("伪终端", ptyOk, ptyOk ? `${ptyLabel} echo 自检通过` : "伪终端自检失败");
 
-  const term = terminalCheckDetail(cfg?.launcher ?? "auto", deps.findTerminalFn ? deps.findTerminalFn() : findTerminal(whichExe));
-  add("终端窗口", true, term.detail, term.hint);
+  const term = terminalCheckDetail(cfg?.launcher ?? "auto", deps.findTerminalFn ? deps.findTerminalFn() : (process.platform === "win32" ? findTerminal(whichExe) : null));
+  add(process.platform === "win32" ? "终端窗口" : "会话载体", true, term.detail, term.hint);
 
   if (cfg && hubConfigured(cfg)) {
     const base = deriveWebBase(cfg.hubUrl);
@@ -143,6 +156,10 @@ export async function runDoctor(home: string, deps: DoctorDeps = {}): Promise<Do
     }
   }
 
+  if (process.platform !== "win32" && typeof process.getuid === "function" && process.getuid() === 0) {
+    add("提示", true, "当前为 root 用户；Linux 版 Claude Code 禁止在 root 下使用 --dangerously-skip-permissions，建议切换到普通用户运行守护进程与会话", true);
+  }
+
   const failed = checks.some((c) => !c.hint && !c.ok);
   const lines = checks.map((c) => `${c.hint ? "[提示]" : c.ok ? "[ok]" : "[FAIL]"} ${c.name}：${c.detail}`);
   return { exitCode: failed ? 1 : 0, checks, lines };
@@ -155,7 +172,8 @@ export async function runSelftest(home: string, deps: Pick<DoctorDeps, "ptyCheck
   try { loadConfig(home); lines.push("[ok] 配置：可解析"); }
   catch (e) { ok = false; lines.push(`[FAIL] 配置：${e instanceof ConfigError ? e.message : String(e).slice(0, 120)}`); }
   const ptyOk = deps.ptyCheckFn ? await deps.ptyCheckFn() : await ptySelfCheck();
-  lines.push(ptyOk ? `[ok] 伪终端：自检通过（${ptyBackend() === "conpty" ? "随包新版 ConPTY" : "系统 ConPTY"}）` : "[FAIL] 伪终端：自检失败");
+  const selfPtyLabel = process.platform !== "win32" ? "POSIX 伪终端" : (ptyBackend() === "conpty" ? "随包新版 ConPTY" : "系统 ConPTY");
+  lines.push(ptyOk ? `[ok] 伪终端：自检通过（${selfPtyLabel}）` : "[FAIL] 伪终端：自检失败");
   if (!ptyOk) ok = false;
   const writable = stateWritable(home);
   lines.push(writable ? "[ok] state：可写" : "[FAIL] state：不可写");
