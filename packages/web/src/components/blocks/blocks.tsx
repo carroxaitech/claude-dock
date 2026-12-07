@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import ReactMarkdown from "react-markdown";
+import { memo, useEffect, useRef, useState } from "react";
+import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { diffLines } from "diff";
 import type { Block } from "@claudedock/shared";
@@ -20,20 +20,43 @@ export function UserBlock({ block }: { block: Extract<Block, { kind: "user" }> }
   );
 }
 
-function CodeBlock({ code }: { code: string }) {
+export function CodeBlock({ code }: { code: string }) {
   const [wrap, setWrap] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => { if (timerRef.current) clearTimeout(timerRef.current); }, []);
+  function copy() {
+    void navigator.clipboard?.writeText(code).then(() => {
+      setCopied(true);
+      if (timerRef.current) clearTimeout(timerRef.current);
+      timerRef.current = setTimeout(() => setCopied(false), 1500);
+    }).catch(() => undefined);
+  }
   return (
     <div className="codewrap">
       <div className="codebar">
-        <button type="button" className="mini-btn" onClick={() => { void navigator.clipboard?.writeText(code).catch(() => undefined); }}>复制</button>
-        <button type="button" className="mini-btn" onClick={() => setWrap((w) => !w)}>{wrap ? "横向滚动" : "换行"}</button>
+        <button type="button" className="mini-btn" onClick={copy}>{copied ? "已复制" : "复制"}</button>
+        <button type="button" className={wrap ? "mini-btn active" : "mini-btn"} onClick={() => setWrap((w) => !w)}>{wrap ? "横向滚动" : "换行"}</button>
       </div>
       <pre className={wrap ? "code code-wrap" : "code"}><code>{code}</code></pre>
     </div>
   );
 }
 
-export function AssistantBlock({ block, sessionId, onOpenFile }: {
+/** 顶层稳定常量：避免 ReactMarkdown 在父组件重渲染时卸载重建 CodeBlock / 表格并丢失滚动与换行状态 */
+export const REMARK_PLUGINS = [remarkGfm];
+export const MARKDOWN_COMPONENTS: Components = {
+  code(props) {
+    const { children, className } = props;
+    const text = String(children ?? "");
+    const inline = !className && !text.includes("\n");
+    return inline ? <code className="inline-code">{text}</code> : <CodeBlock code={text.replace(/\n$/, "")} />;
+  },
+  pre(props) { return <>{props.children}</>; },
+  table(props) { return <div className="md-table-wrap"><table>{props.children}</table></div>; },
+};
+
+export const AssistantBlock = memo(function AssistantBlock({ block, sessionId, onOpenFile }: {
   block: Extract<Block, { kind: "assistant" }>; sessionId?: string; onOpenFile?: (path: string, name?: string) => void;
 }) {
   const artifacts = useStore().artifacts[sessionId ?? ""] ?? [];
@@ -42,16 +65,7 @@ export function AssistantBlock({ block, sessionId, onOpenFile }: {
     : [];
   return (
     <div className="blk blk-assistant md">
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={{
-        code(props) {
-          const { children, className } = props as { children?: React.ReactNode; className?: string };
-          const text = String(children ?? "");
-          const inline = !className && !text.includes("\n");
-          return inline ? <code className="inline-code">{text}</code> : <CodeBlock code={text.replace(/\n$/, "")} />;
-        },
-        pre(props) { return <>{(props as { children?: React.ReactNode }).children}</>; },
-        table(props) { return <div className="md-table-wrap"><table>{(props as { children?: React.ReactNode }).children}</table></div>; },
-      }}>{block.markdown}</ReactMarkdown>
+      <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={MARKDOWN_COMPONENTS}>{block.markdown}</ReactMarkdown>
       {mentioned.length > 0 && (
         <div className="file-chips">
           {mentioned.map((a) => (
@@ -64,7 +78,7 @@ export function AssistantBlock({ block, sessionId, onOpenFile }: {
       {block.final && <div className="blk-meta">最终回复</div>}
     </div>
   );
-}
+});
 
 function extractToolFilePath(inputPreview: string): string | null {
   try {
@@ -184,7 +198,7 @@ export function SubagentBlock({ block, children, sessionId, client, onOpenFile }
         <span className="tool-status">{block.status === "running" ? "进行中" : "已完成"}</span><span className="tool-chev">{open ? "▾" : "▸"}</span>
       </button>
       {open && <div className="sub-children">{children.map((c) => <BlockView key={c.id} block={c} sessionId={sessionId} client={client} onOpenFile={onOpenFile} />)}
-        {block.finalText && <div className="md"><ReactMarkdown remarkPlugins={[remarkGfm]}>{block.finalText}</ReactMarkdown></div>}</div>}
+        {block.finalText && <div className="md"><ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={MARKDOWN_COMPONENTS}>{block.finalText}</ReactMarkdown></div>}</div>}
     </div>
   );
 }

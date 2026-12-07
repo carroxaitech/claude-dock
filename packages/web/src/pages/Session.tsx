@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
+import type { SessionState } from "@claudedock/shared";
 import type { HubClient } from "../lib/hub-client";
 import { newReqId } from "../lib/hub-client";
 import { navigate } from "../lib/router";
@@ -46,6 +47,21 @@ function useVisualViewportHeight(): void {
  */
 /** 时间线底部留白：最后一条与底部输入区之间留出间距，滚到底时内容完整可见（P18-S11） */
 function TimelineFooter() { return <div style={{ height: 12 }} />; }
+const VIRTUOSO_COMPONENTS = { Footer: TimelineFooter };
+
+const ACTIVE_TICK_PHASES = new Set<SessionState["phase"]>(["starting", "thinking", "tool", "waiting_decision", "waiting_input", "compacting"]);
+
+/** 独立状态计时组件：仅在需要跳秒的运行态内部每秒刷新，空闲/结束时不启定时器，避免整页重渲染 */
+function SessionStateLine({ sessState }: { sessState: SessionState | undefined }) {
+  const [, setTick] = useState(0);
+  const shouldTick = Boolean(sessState && ACTIVE_TICK_PHASES.has(sessState.phase));
+  useEffect(() => {
+    if (!shouldTick) return;
+    const t = setInterval(() => setTick((n) => n + 1), 1000);
+    return () => clearInterval(t);
+  }, [shouldTick]);
+  return <span className="state-line">{sessState ? stateLine(sessState, Date.now()) : "…"}</span>;
+}
 
 export default function Session({ sessionId, client }: { sessionId: string; client: HubClient }) {
   const state = useStore();
@@ -56,7 +72,6 @@ export default function Session({ sessionId, client }: { sessionId: string; clie
   const decisions = state.decisions[sessionId] ?? [];
   const artifacts = state.artifacts[sessionId] ?? [];
   const sessState = state.states[sessionId] ?? summary?.state;
-  const [, setTick] = useState(0);
   const [termOpen, setTermOpen] = useState(false);
   const [kbOpen, setKbOpen] = useState(true);
   const [tasksOpen, setTasksOpen] = useState(false);
@@ -76,9 +91,8 @@ export default function Session({ sessionId, client }: { sessionId: string; clie
   const bottomLoopRef = useRef(0);
   useVisualViewportHeight();
 
-  useEffect(() => {
-    const t = setInterval(() => setTick((n) => n + 1), 1000);
-    return () => clearInterval(t);
+  const handleOpenFile = useCallback((p: string, n?: string) => {
+    setPreviewFile({ path: p, ...(n ? { name: n } : {}) });
   }, []);
   useEffect(() => { if (atBottom) setSeenCount(items.length); }, [atBottom, items.length]);
   const setStick = (v: boolean) => { stickRef.current = v; setAtBottom(v); };
@@ -163,7 +177,7 @@ export default function Session({ sessionId, client }: { sessionId: string; clie
           <button type="button" className="btn btn-danger head-btn" aria-label="结束会话" onClick={() => void closeSession()}>结束</button>
         </div>
         <div className="head-sub">
-          <span className="state-line">{sessState ? stateLine(sessState, Date.now()) : "…"}</span>
+          <SessionStateLine sessState={sessState} />
           {summary?.model && <span className="head-meta">· {summary.model}</span>}
           {summary?.cwd && <span className="head-meta">· {dirShortName(summary.cwd)}</span>}
           <span className="head-meta head-id">#{shortId}</span>
@@ -188,14 +202,14 @@ export default function Session({ sessionId, client }: { sessionId: string; clie
               <Virtuoso ref={virtuosoRef} className="timeline" data={items}
                 followOutput={() => (stickRef.current ? "auto" : false)}
                 totalListHeightChanged={() => { if (stickRef.current) requestAnimationFrame(pinBottom); }}
-                components={{ Footer: TimelineFooter }}
+                components={VIRTUOSO_COMPONENTS}
                 rangeChanged={(r) => { visibleStartRef.current = r.startIndex; }}
                 scrollerRef={(el) => { const h = el instanceof HTMLElement ? el : null; scrollerRef.current = h; setScrollerEl(h); }}
                 itemContent={(_, item) => <div className="timeline-item">{item.type === "subagent-group"
-                  ? <SubGroup item={item} sessionId={sessionId} client={client} onOpenFile={(p, n) => setPreviewFile({ path: p, ...(n ? { name: n } : {}) })} />
+                  ? <SubGroup item={item} sessionId={sessionId} client={client} onOpenFile={handleOpenFile} />
                   : item.type === "step-group"
-                    ? <StepGroupBlock key={item.id} blocks={item.blocks} sessionId={sessionId} client={client} onOpenFile={(p, n) => setPreviewFile({ path: p, ...(n ? { name: n } : {}) })} />
-                    : <BlockView block={item.block} sessionId={sessionId} client={client} onOpenFile={(p, n) => setPreviewFile({ path: p, ...(n ? { name: n } : {}) })} />}</div>} />
+                    ? <StepGroupBlock key={item.id} blocks={item.blocks} sessionId={sessionId} client={client} onOpenFile={handleOpenFile} />
+                    : <BlockView block={item.block} sessionId={sessionId} client={client} onOpenFile={handleOpenFile} />}</div>} />
               <div className="round-nav">
                 <button type="button" className="round-btn" aria-label="回到顶部" onClick={scrollToTop}>⤒</button>
                 <button type="button" className="round-btn" aria-label="上一轮" onClick={() => jumpRound(-1)}>↑</button>

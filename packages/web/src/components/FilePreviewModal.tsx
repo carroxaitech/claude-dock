@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
 import { FILE_LIMITS } from "@claudedock/shared";
+import { MARKDOWN_COMPONENTS, REMARK_PLUGINS } from "./blocks/blocks";
 import type { HubClient } from "../lib/hub-client";
 import {
   downloadFile, formatFileSize, isImageFile, isMarkdownFile, isTextPreviewable,
@@ -120,7 +120,7 @@ export default function FilePreviewModal({ target, sessionId, client, onClose, o
           )}
           {result && !imgUrl && textContent !== null && (
             isMd && !rawMode
-              ? <div className="md file-md-body"><ReactMarkdown remarkPlugins={[remarkGfm]}>{textContent}</ReactMarkdown></div>
+              ? <div className="md file-md-body"><ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={MARKDOWN_COMPONENTS}>{textContent}</ReactMarkdown></div>
               : <pre className={wrap ? "code code-wrap file-text-body" : "code file-text-body"}><code>{textContent}</code></pre>
           )}
           {result && !imgUrl && textContent === null && (
