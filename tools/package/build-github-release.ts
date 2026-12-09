@@ -71,6 +71,25 @@ async function main(): Promise<void> {
     "exit /b %errorlevel%",
     "",
   ].join("\r\n"));
+  const stopBat = te.encode([
+    "@echo off",
+    "chcp 65001 >nul",
+    "title Claude Dock - 停止后台服务",
+    "if not exist \"%~dp0claudedock.exe\" (",
+    "  echo 未找到 claudedock.exe，请确认在程序目录中运行。",
+    "  pause",
+    "  exit /b 1",
+    ")",
+    "echo 正在停止 Claude Dock 后台守护进程...",
+    "\"%~dp0claudedock.exe\" daemon stop",
+    "echo.",
+    "echo 后台服务已停止，现在可以安全移动或删除本目录。",
+    "echo （如之前开启过开机自启，请打开 start.bat 按 s 关闭。）",
+    "echo.",
+    "pause",
+    "exit /b 0",
+    "",
+  ].join("\r\n"));
   const configExample = te.encode(JSON.stringify({
     hubUrl: "wss://dock.example.com/agent",
     deviceToken: "",
@@ -87,6 +106,7 @@ async function main(): Promise<void> {
   const stdFiles: Record<string, Uint8Array> = {
     ...coreFiles,
     "start.bat": startBat,
+    "stop.bat": stopBat,
     "config.json.example": configExample,
     "README.md": readmeBytes,
   };

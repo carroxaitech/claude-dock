@@ -6,7 +6,7 @@
  */
 import { existsSync, readdirSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { ConfigError, isHubConfigured, loadConfig, loadProductOrConfigError, type DockConfig, writeAccessUrl } from "../config";
+import { ConfigError, isHubConfigured, isRemoteEnabled, loadConfig, loadProductOrConfigError, type DockConfig, writeAccessUrl } from "../config";
 import { ensureIdentity, rotateIdentity } from "../identity";
 import { identityPath, homeDir } from "../paths";
 import { defaultEntryDir, type LoadedProduct } from "../product";
@@ -14,7 +14,7 @@ import { ProfileError, readProfile } from "../profile";
 import { getLastWorkDir, listWorkDirs, addWorkDir, setLastWorkDir, workDirStore, type WorkDirStore } from "../workdirs";
 import { ensureDaemon } from "../daemon/daemon";
 import { autostartOff, autostartOn, autostartStatus } from "../daemon/autostart";
-import { defaultCheckClaude } from "../daemon/launcher";
+import { defaultCheckClaude, openLocalDirect } from "../daemon/launcher";
 import { runDoctor } from "../doctor";
 import { showQrInConsole } from "../qr";
 import { defaultOpen, localHealth, reloadIdentity, runMenu } from "./menu";
@@ -85,6 +85,9 @@ export function headerLines(lp: LoadedProduct, url: string, model: string, phone
   ];
 }
 export function phoneStatusText(cfg: DockConfig, health: { hub?: string } | null, autostartOnNow: boolean): string {
+  if (!isRemoteEnabled(cfg)) {
+    return `本地模式（按 h/m 开启远程） · 开机自启 ${autostartOnNow ? "开" : "关"}`;
+  }
   const configured = isHubConfigured(cfg);
   const hub = !configured ? "Hub 未配置（按 h 设置）" : !health ? "后台服务未运行" : health.hub === "connected" ? "Hub 已连接" : health.hub === "error" ? "Hub 连接出错" : "Hub 连接中";
   return `${hub} · 开机自启 ${autostartOnNow ? "开" : "关"}`;
@@ -166,7 +169,9 @@ async function launchLoop(home: string, lp: LoadedProduct, io: LaunchIO, deps: L
 
   cleanupLegacyTemp(lp.root);
   const firstRun = deps.isFirstRun ?? !existsSync(identityPath(home));
-  await (deps.ensureDaemonFn ?? ((h: string) => ensureDaemon(h)))(home);
+  const ensureDaemonCall = deps.ensureDaemonFn ?? ((h: string) => ensureDaemon(h));
+  let remoteMode = isRemoteEnabled(cfg);
+  if (remoteMode) await ensureDaemonCall(home);
   const auto = deps.autostart ?? { status: () => autostartStatus(), on: () => { autostartOn(); }, off: () => { autostartOff(); } };
   const accessUrl = () => writeAccessUrl(home, loadConfig(home), ensureIdentity(home));
   const showQr = async () => {
@@ -218,8 +223,9 @@ async function launchLoop(home: string, lp: LoadedProduct, io: LaunchIO, deps: L
   setConsoleTitle();
 
   // 启动检查更新（方案 A：普通更新顶部提示；带 required / minVersion 的重要更新免确认自动升级并原地刷新）
+  // 纯本地模式（未配 Hub 且无更新镜像）跳过启动阻塞检查，0ms 秒开菜单（按 u 仍可随时手动检查更新）
   let updateResult: UpdateCheckResult | null = null;
-  if (io.keys && lp.product.update) {
+  if (io.keys && lp.product.update && (remoteMode || Boolean(cfg.updateMirror?.trim()) || Boolean(deps.checkUpdatesFn))) {
     const checkFn = deps.checkUpdatesFn ?? checkForUpdates;
     const checkP = checkFn(home, { timeoutMs: 6000, ...deps.updateDeps }).catch(() => null);
     const initial = await Promise.race([
@@ -251,7 +257,14 @@ async function launchLoop(home: string, lp: LoadedProduct, io: LaunchIO, deps: L
   for (;;) {
     setConsoleTitle();
     cfg = loadConfig(home);
-    const health = await (deps.healthFn ?? localHealth)(home);
+    const nowRemote = isRemoteEnabled(cfg);
+    if (nowRemote && !remoteMode) {
+      remoteMode = true;
+      await ensureDaemonCall(home);
+    } else {
+      remoteMode = nowRemote;
+    }
+    const health = remoteMode ? await (deps.healthFn ?? localHealth)(home) : null;
     const entries = buildEntries(store, listWorkDirs(home, store));
     const mark = markIndex(entries, getLastWorkDir(home, store));
     const labels = entries.map((e, i) => `${i === mark ? "★ " : "  "}${e.label}`);
@@ -307,10 +320,15 @@ async function launchLoop(home: string, lp: LoadedProduct, io: LaunchIO, deps: L
     println(`  工作目录: ${dir ? dir : "(Agent 默认)"}`);
     println("");
     println(color(C.green, continueLast ? "  正在继续该目录上次的会话…" : "  正在打开会话…"));
-    const r = await open(home, dir || defaultEntryDir(), continueLast);
+    const resolvedDir = dir || defaultEntryDir();
+    const r = (!remoteMode && !deps.openSession)
+      ? openLocalDirect(home, cfg, { cwd: resolvedDir, continueLast })
+      : await open(home, resolvedDir, continueLast);
     if (r.ok) {
       println("");
-      println(color(C.green, `  已打开（窗口标题 ${cfg.windowTitle || "Claude"}）。手机上也能看到这个会话。`));
+      println(color(C.green, remoteMode
+        ? `  已打开（窗口标题 ${cfg.windowTitle || "Claude"}）。手机上也能看到这个会话。`
+        : `  已打开（纯本地模式，窗口标题 ${cfg.windowTitle || "Claude"}）。`));
       if (lp!.product.launcher.closeAfterOpen) { await sleep(600); return "exit"; }
       println(color(C.gray, "  按任意键返回菜单..."));
       await waitKey();

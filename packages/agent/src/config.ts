@@ -91,6 +91,18 @@ export function isPlaceholderHubUrl(hubUrl: string): boolean {
 export function isHubConfigured(cfg: Pick<DockConfig, "hubUrl" | "deviceToken">): boolean {
   return !isPlaceholderHubUrl(cfg.hubUrl) && cfg.deviceToken.trim().length > 0;
 }
+export function isAnyChannelEnabled(cfg: Pick<DockConfig, "channels">): boolean {
+  const tg = cfg.channels?.telegram;
+  const fs = cfg.channels?.feishu;
+  return Boolean(
+    (tg?.enabled && tg.botToken?.trim()) ||
+    (fs?.enabled && fs.appId?.trim() && fs.appSecret?.trim()),
+  );
+}
+/** 是否启用了任意远程能力（自托管 Hub 或 Telegram / 飞书机器人）；全未启用时走纯本地秒开路径 */
+export function isRemoteEnabled(cfg: Pick<DockConfig, "hubUrl" | "deviceToken" | "channels">): boolean {
+  return isHubConfigured(cfg) || isAnyChannelEnabled(cfg);
+}
 /** 首次运行时若缺少 config.json 但同级存在 config.json.example，自动复制初始化（不覆盖已有配置） */
 export function ensureConfigFromExample(home: string): boolean {
   const file = configPath(home);

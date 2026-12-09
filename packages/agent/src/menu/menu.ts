@@ -1,10 +1,11 @@
 import { existsSync } from "node:fs";
 import { createInterface } from "node:readline";
-import { loadConfig, saveConfig, writeAccessUrl } from "../config";
+import { isHubConfigured, isRemoteEnabled, loadConfig, saveConfig, writeAccessUrl } from "../config";
 import { ensureIdentity, rotateIdentity, ensureLocal } from "../identity";
 import { homeDir, identityPath } from "../paths";
 import { APP_VERSION } from "../main-shared";
 import { ensureDaemon, deviceName } from "../daemon/daemon";
+import { openLocalDirect } from "../daemon/launcher";
 import { autostartOn, autostartOff, autostartStatus } from "../daemon/autostart";
 import { runDoctor } from "../doctor";
 import { showQrInConsole } from "../qr";
@@ -129,17 +130,20 @@ export async function runMenu(deps: MenuDeps = {}): Promise<number> {
   const ensure = deps.ensureDaemonFn ?? ((h: string) => ensureDaemon(h));
   // 首次运行：身份文件尚不存在（必须在 ensureDaemon 之前判断，守护进程启动时会生成身份）
   const firstRun = deps.isFirstRun ?? !existsSync(identityPath(home));
-  await ensure(home);
-  const cfg = loadConfig(home);
+  let cfg = loadConfig(home);
+  let remoteMode = isRemoteEnabled(cfg);
+  if (remoteMode) await ensure(home);
   const identity = ensureIdentity(home);
   const url = writeAccessUrl(home, cfg, identity);
-  const health = await localHealth(home);
+  const health = remoteMode ? await localHealth(home) : null;
   const name = deviceName(cfg);
-  const hubText = health ? (health.hub === "connected" ? "已连接" : health.hub === "error" ? "错误" : "连接中") : "未知";
+  const hubText = !remoteMode
+    ? "本地模式（按 h/m 开启远程）"
+    : health ? (health.hub === "connected" ? "已连接" : health.hub === "error" ? "错误" : "连接中") : "未知";
   const printHeader = (link: string) => {
     io.print(`Claude Dock ${APP_VERSION}  设备：${name}`);
-    io.print(`守护进程：${health ? `运行中（${health.pid ?? "?"}）` : "未运行"}  Hub：${hubText}`);
-    io.print(`访问链接：${link}（已保存到 state\\access-url.txt）`);
+    io.print(`守护进程：${!remoteMode ? "未启动（纯本地模式）" : health ? `运行中（${health.pid ?? "?"}）` : "未运行"}  Hub：${hubText}`);
+    if (isHubConfigured(cfg)) io.print(`访问链接：${link}（已保存到 state\\access-url.txt）`);
     cfg.workDirs.forEach((d, i) => io.print(`[${i + 1}] 打开会话：${d}`));
     io.print("[a] 添加常用目录     [p] 输入路径打开（受 allowAnyDir 约束）   [c] 继续某目录上次会话   [u] 检查更新");
     io.print("[m] 绑定应用         [q] 显示二维码       [r] 更换访问链接     [h] 远程服务   [s] 开机自启   [d] 诊断   [x] 退出");
@@ -151,9 +155,12 @@ export async function runMenu(deps: MenuDeps = {}): Promise<number> {
     printHeader(link);
   };
   printHeader(url);
-  if (firstRun) await showQr(url);
+  if (firstRun && isHubConfigured(cfg)) await showQr(url);
 
-  const openSession = deps.openSession ?? defaultOpen;
+  const openSession = (h: string, cwd: string, continueLast: boolean) =>
+    (!remoteMode && !deps.openSession)
+      ? Promise.resolve(openLocalDirect(h, cfg, { cwd, continueLast }))
+      : (deps.openSession ?? defaultOpen)(h, cwd, continueLast);
   for (;;) {
     let raw: string | null;
     try { raw = await io.readLine("> "); } catch { raw = null; }
@@ -213,6 +220,8 @@ export async function runMenu(deps: MenuDeps = {}): Promise<number> {
         case "hub": {
           const { runHubSetup } = await import("./update-hub-ui");
           await runHubSetup(home, { print: (l) => io.print(l), readLine: (p) => io.readLine(p) });
+          cfg = loadConfig(home);
+          if (!remoteMode && isRemoteEnabled(cfg)) { remoteMode = true; await ensure(home); }
           break;
         }
         case "update": {
@@ -223,6 +232,8 @@ export async function runMenu(deps: MenuDeps = {}): Promise<number> {
         case "channels": {
           const { runChannelSetup } = await import("./channel-setup");
           await runChannelSetup(home, { print: (l) => io.print(l), readLine: (p) => io.readLine(p) });
+          cfg = loadConfig(home);
+          if (!remoteMode && isRemoteEnabled(cfg)) { remoteMode = true; await ensure(home); }
           break;
         }
         case "doctor": {
