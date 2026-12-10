@@ -143,14 +143,6 @@ export class ChannelBridge {
     this.sessionSource.set(sid, this.o.transport.name);
     try { this.o.onSessionActivated?.(sid, this.o.transport.name); } catch { /* ignore */ }
   }
-  private recordMissed(sid: string, entry: MissedEntry): void {
-    const list = this.missed.get(sid) ?? [];
-    if (list.some((x) => x.id === entry.id)) return;
-    list.push(entry);
-    if (list.length > 40) list.splice(0, list.length - 40);
-    this.missed.set(sid, list);
-  }
-
   start(): void {
     this.o.transport.start((e) => { void this.onEvent(e).catch((err) => log("warn", "channel", "event error", { channel: this.o.transport.name, error: String(err).slice(0, 160) })); });
     this.hello();
@@ -248,14 +240,13 @@ export class ChannelBridge {
         case "blocks": this.onBlocks(msg.sessionId, msg.reset, msg.blocks); break;
         case "state": this.onState(msg.sessionId, msg.state); break;
         case "decision.open":
-          if (this.isActiveForMe(msg.sessionId)) void this.openCard(msg.sessionId, msg.decision);
-          else this.deferredDecisions.set(msg.decision.decisionId, { sessionId: msg.sessionId, decision: msg.decision });
+          // 决策卡不分来源立即推送：PC 触发的审批/提问在聊天端也能直接回答
+          void this.openCard(msg.sessionId, msg.decision);
           break;
         case "decision.pending":
           for (const d of msg.decisions) {
             if (this.cards.has(d.decisionId)) continue;
-            if (this.isActiveForMe(msg.sessionId)) void this.openCard(msg.sessionId, d);
-            else this.deferredDecisions.set(d.decisionId, { sessionId: msg.sessionId, decision: d });
+            void this.openCard(msg.sessionId, d);
           }
           break;
         case "decision.closed":
@@ -290,9 +281,6 @@ export class ChannelBridge {
       if (b.kind === "user") {
         this.lastPromptText.set(sid, b.text);
         this.lastActivityAt.set(sid, this.now());
-        if (!active && isFeishu && !this.posted.has(`${sid}:${b.id}`)) {
-          this.recordMissed(sid, { id: b.id, kind: "user", text: b.text, ts: b.ts || this.now() });
-        }
       } else if (b.kind === "tool") {
         const w = this.slashWatch.get(sid);
         if (w) w.hit = true;
@@ -316,8 +304,12 @@ export class ChannelBridge {
           this.lastPromptText.delete(sid);
           void this.postLong(`💬 ${this.title(sid)}\n${b.markdown}`, sid);
         } else if (isFeishu) {
-          // 飞书非活跃端：完全不推送消息，缓存待用户进入飞书聊天窗时自动补齐
-          this.recordMissed(sid, { id: b.id, kind: "assistant", text: b.markdown, ts: b.ts || this.now() });
+          // 飞书非活跃端：最终回复立即推送（飞书会正常通知），附带提问上下文
+          this.posted.add(`${sid}:${b.id}`);
+          const prompt = this.lastPromptText.get(sid);
+          this.lastPromptText.delete(sid);
+          const prefix = prompt ? `👤 ${cut(prompt, 160)}\n\n` : "";
+          void this.postLong(`${prefix}💬 ${this.title(sid)}\n${b.markdown}`, sid);
         } else {
           // Telegram 方案 A：不推进度卡，仅静默无声落盘最终回复（点开即可看到历史、不响铃）
           this.posted.add(`${sid}:${b.id}`);
@@ -332,7 +324,8 @@ export class ChannelBridge {
           this.posted.add(`${sid}:${b.id}`);
           void this.send({ text: `⚠️ ${this.title(sid)}：${cut(b.text, 1000)}` }, sid);
         } else if (isFeishu) {
-          this.recordMissed(sid, { id: b.id, kind: "notice", text: cut(b.text, 1000), ts: b.ts || this.now() });
+          this.posted.add(`${sid}:${b.id}`);
+          void this.send({ text: `⚠️ ${this.title(sid)}：${cut(b.text, 1000)}` }, sid);
         } else {
           this.posted.add(`${sid}:${b.id}`);
           void this.send({ text: `⚠️ ${this.title(sid)}：${cut(b.text, 1000)}`, silent: true }, sid);
@@ -346,7 +339,8 @@ export class ChannelBridge {
           this.posted.add(`${sid}:${b.id}`);
           void this.postLong(`⌨ ${this.title(sid)} ${cmdText}`, sid);
         } else if (isFeishu) {
-          this.recordMissed(sid, { id: b.id, kind: "command", text: cmdText, ts: b.ts || this.now() });
+          this.posted.add(`${sid}:${b.id}`);
+          void this.postLong(`⌨ ${this.title(sid)} ${cmdText}`, sid);
         } else {
           this.posted.add(`${sid}:${b.id}`);
           void this.postLong(`⌨ ${this.title(sid)} ${cmdText}`, sid, { silent: true });
@@ -558,8 +552,8 @@ export class ChannelBridge {
     const target = (e.replyTo && this.msgSession.get(e.replyTo)) || this.resolveCurrent();
     if (!target) { await this.send({ text: this.sessions.size === 0 ? "当前没有会话。发送 /new 新建一个。" : "有多个会话，请先发送 /list 选择当前会话（或回复某个会话的消息）。" }); return; }
     this.activateSession(target);
-    // 用户直接在新聊天端发起新一轮提问时，清掉旧的未补发缓存，避免随后切屏再重复回放
-    this.missed.delete(target);
+    // 用户直接在聊天端发起新一轮提问时，先补发尚未送达的旧进展再处理新输入，不得直接丢弃
+    await this.catchupSession(target);
 
     // 方案 A：若该会话当前有未关闭的 TUI 卡片：
     // - 以 ">" 开头：视为在 TUI 界面内输入搜索/筛选文字，不退界面并自动刷新卡片；
@@ -950,7 +944,8 @@ export class ChannelBridge {
     }
     const prompt = formatUploadPrompt(saved, e.caption);
     this.activateSession(target);
-    this.missed.delete(target);
+    // 先补发未送达的旧进展再处理新输入，不得直接丢弃
+    await this.catchupSession(target);
     void this.o.sendToDaemon(this.browserId, { type: "input.text", v: 1, reqId: this.req("input"), sessionId: target, text: prompt.slice(0, 20000), submit: true });
     const summary = saved.map((s) => `${s.name}（${formatBytes(s.size ?? 0)}）`).join("、");
     await this.send({ text: `📎 已保存到 uploads 并交给 ${this.title(target)}：${summary}` }, target);

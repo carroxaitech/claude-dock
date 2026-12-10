@@ -54,7 +54,7 @@ function mkAssistant(id: string, markdown: string, seq: number): Block {
   return { id, seq, order: seq, ts: 1000 + seq, kind: "assistant", markdown, final: true };
 }
 
-test("飞书按活跃端静默 + 点开聊天窗（chat_entered）零命令自动补齐最近 3 轮与待选卡片 + 切回电脑重新静默", async () => {
+test("飞书非活跃（web/pc 来源）时最终回复与决策卡实时推送、工具进度不推、chat_entered 不重复补发", async () => {
   const home = tmpDir("ch-feishu-quiet");
   dirs.push(home);
   saveChannelsState(home, { bindings: { feishu: { chatId: "oc_1", userId: "ou_owner", boundAt: 1000 } } });
@@ -94,40 +94,40 @@ test("飞书按活跃端静默 + 点开聊天窗（chat_entered）零命令自�
   bridge.deliver({ type: "decision.open", v: 1, sessionId: sid, decision: dec });
   await Bun.sleep(50);
 
-  // 网页工作期间：飞书必须 0 消息、0 打扰
-  expect(transport.sent).toHaveLength(0);
+  // 网页工作期间：飞书非活跃时最终回复仍实时推送（带提问上下文），但不推工具进度卡
+  expect(transport.sent).toHaveLength(5);
+  expect(transport.sent[0]!.m.text).toContain("👤 问题 1");
+  expect(transport.sent[0]!.m.text).toContain("回答 1");
+  expect(transport.sent[3]!.m.text).toContain("回答 4");
+  expect(transport.sent.some((x) => x.m.text.startsWith("⏳"))).toBe(false);
+  // 决策卡非活跃也立即推送，不再等点开窗口
+  expect(transport.sent.some((x) => x.m.text.startsWith("🔐") && x.m.text.includes("Bash"))).toBe(true);
+  expect(activated).toEqual([]);
 
   // 陌生人触发 chat_entered：忽略
+  const countBeforeStranger = transport.sent.length;
   transport.emit({ kind: "chat_entered", chatId: "oc_other", userId: "ou_stranger" });
   await Bun.sleep(30);
-  expect(transport.sent).toHaveLength(0);
+  expect(transport.sent).toHaveLength(countBeforeStranger);
 
-  // 机主点开飞书聊天窗：自动补最近 3 轮（问题 2/3/4）+ 提示更早 1 轮 + 补发待审批卡片 + 激活飞书
+  // 机主点开飞书聊天窗：已实时推过的内容不重复补发
   transport.emit({ kind: "chat_entered", chatId: "oc_1", userId: "ou_owner" });
   await Bun.sleep(50);
-  expect(activated).toEqual([{ sid, ch: "feishu" }]);
-  expect(transport.sent.length).toBeGreaterThanOrEqual(2);
-  const catchupMsg = transport.sent[0]!.m.text;
-  expect(catchupMsg).toContain("排查部署问题");
-  expect(catchupMsg).toContain("更早还有 1 轮");
-  expect(catchupMsg).not.toContain("问题 1");
-  expect(catchupMsg).toContain("问题 2");
-  expect(catchupMsg).toContain("回答 4");
-  expect(transport.sent.some((x) => x.m.text.startsWith("🔐") && x.m.text.includes("Bash"))).toBe(true);
+  expect(transport.sent).toHaveLength(countBeforeStranger);
+  expect(activated).toEqual([]);
 
   // 再次进入飞书（无新内容）：不刷屏
-  const countAfterCatchup = transport.sent.length;
   fakeNow += 5000;
   transport.emit({ kind: "chat_entered", chatId: "oc_1", userId: "ou_owner" });
   await Bun.sleep(30);
-  expect(transport.sent).toHaveLength(countAfterCatchup);
+  expect(transport.sent).toHaveLength(countBeforeStranger);
 
-  // 此时飞书已是活跃端：新回复直接实时推到飞书
+  // 非活跃来源的新回复同样直接实时推到飞书
   bridge.deliver({ type: "blocks", v: 1, sessionId: sid, reset: false, blocks: [mkAssistant("a5", "飞书实时回复 5", seq++)] });
   await Bun.sleep(30);
   expect(transport.sent.at(-1)?.m.text).toContain("飞书实时回复 5");
 
-  // 切回电脑工作后：飞书立刻重新静音
+  // 切回电脑来源后：最终回复照样实时推送（带电脑提问上下文），不静默、不丢失
   const countBeforePc = transport.sent.length;
   bridge.noteSessionSource(sid, "pc");
   bridge.deliver({ type: "blocks", v: 1, sessionId: sid, reset: false, blocks: [
@@ -136,7 +136,9 @@ test("飞书按活跃端静默 + 点开聊天窗（chat_entered）零命令自�
     mkAssistant("a6", "电脑上答 6", seq++),
   ] });
   await Bun.sleep(50);
-  expect(transport.sent).toHaveLength(countBeforePc);
+  expect(transport.sent.length).toBeGreaterThan(countBeforePc);
+  expect(transport.sent.at(-1)?.m.text).toContain("电脑上问 6");
+  expect(transport.sent.at(-1)?.m.text).toContain("电脑上答 6");
   bridge.stop();
 });
 
@@ -171,6 +173,15 @@ test("Telegram 方案 A：电脑/网页工作时不推进度卡、静音落盘�
   expect(transport.sent[0]!.m.silent).toBe(true);
   expect(transport.sent[0]!.m.text).toContain("在电脑上分析日志");
   expect(transport.sent[0]!.m.text).toContain("分析完成，共 3 条错误");
+
+  // PC 来源触发的决策卡在 TG 非活跃时也立即推送（有声），不再被挡住
+  const dec2: Decision = {
+    decisionId: "dec-tg-1", kind: "permission", toolName: "Bash",
+    title: "执行命令", inputPreview: "echo hi", canAllowSession: false, createdAt: 2000,
+  };
+  bridge.deliver({ type: "decision.open", v: 1, sessionId: sid, decision: dec2 });
+  await Bun.sleep(50);
+  expect(transport.sent.some((x) => x.m.text.startsWith("🔐") && x.m.text.includes("Bash") && !x.m.silent)).toBe(true);
 
   // 用户在 TG 发消息 → 切换为活跃端 → 下一轮恢复正常有声进度卡 + 有声回复
   transport.emit({ kind: "text", chatId: "1001", userId: "1001", text: "继续查原因" });
