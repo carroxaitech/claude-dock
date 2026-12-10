@@ -39,8 +39,12 @@ test("P19-S9 分片重组：seq 从 0 开始，乱序到达，缺片返回 null�
 });
 
 test("P19-S9 消息卡片：纯文本 + 按钮行，可改写（update_multi）", () => {
-  const c = feishuCard({ text: "选一个", buttons: [[{ text: "Red", data: "1" }, { text: "Blue", data: "2" }]] }) as { config: Record<string, unknown>; elements: Record<string, any>[] };
+  const c = feishuCard({ text: "选一个", buttons: [[{ text: "Red", data: "1" }, { text: "Blue", data: "2" }]] }) as { schema: string; config: Record<string, unknown>; body: { elements: Record<string, any>[] } };
+  expect(c.schema).toBe("2.0");
   expect(c.config.update_multi).toBe(true);
-  expect(c.elements[0]).toEqual({ tag: "div", text: { tag: "plain_text", content: "选一个" } });
-  expect(c.elements[1]!.actions.map((x: Record<string, any>) => x.value.d)).toEqual(["1", "2"]);
+  const elements = c.body.elements;
+  expect(elements[0]).toEqual({ tag: "div", text: { tag: "plain_text", content: "选一个" } });
+  // 双按钮行走 column_set 横向并排，回调值在每个 column 的 button behaviors 里
+  const cols = elements[1]!.columns as Array<{ elements: Array<{ behaviors: Array<{ value: { d: string } }> }> }>;
+  expect(cols.map((col) => col.elements[0]!.behaviors[0]!.value.d)).toEqual(["1", "2"]);
 });

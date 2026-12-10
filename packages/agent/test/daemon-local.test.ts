@@ -2,6 +2,7 @@ import { test, expect, afterAll } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { claimLocalServer, createLocalServer, probeDaemon } from "../src/daemon/local-server";
+import { APP_VERSION } from "../src/main-shared";
 import { ensureLocal, saveLocal } from "../src/identity";
 import { tmpDir, cleanupDir } from "./util";
 
@@ -24,7 +25,7 @@ test("单实例：已有实例时 claim 返回 alreadyRunning，secret 错误 40
     const good = await fetch(`${first.url}/local/health`, { headers: { "x-cd-secret": local.secret } });
     expect(good.status).toBe(200);
     const body = (await good.json()) as { ok: boolean; version: string; pid: number };
-    expect(body.ok).toBe(true); expect(body.version).toBe("1.2.0"); expect(body.pid).toBe(process.pid);
+    expect(body.ok).toBe(true); expect(body.version).toBe(APP_VERSION); expect(body.pid).toBe(process.pid);
     const pty = await fetch(`${first.url}/local/test/pty-write`, { method: "POST", headers: { "x-cd-secret": local.secret, "content-type": "application/json" }, body: JSON.stringify({ sessionId: "x", data: "1" }) });
     expect(pty.status).toBe(404);
   } finally { first.stop(); }

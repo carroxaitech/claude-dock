@@ -25,7 +25,10 @@ test("P18-S17 runHidden：捕获标准输出与退出码", () => {
 
 test("P18-S17 防闪窗：客户端源码里调用命令行小工具只能经 runHidden（windowsHide），会话窗口与守护进程启动是仅有的例外", () => {
   const files = tsFiles(SRC);
-  const syncCalls = files.filter((f) => rel(f) !== "proc.ts" && /Bun\.spawnSync\(/.test(readFileSync(f, "utf8"))).map(rel);
+  // 例外：会话窗口拉起需继承标准输入输出（launcher.ts / launch.ts），自更新解压是长耗时同步命令（updater.ts）；
+  // 这三处是可见窗口/长任务入口，不是需要 windowsHide 的小型探测命令，故显式列入例外名单
+  const SPAWN_SYNC_EXCEPTIONS = new Set(["daemon/launcher.ts", "menu/launch.ts", "updater.ts"]);
+  const syncCalls = files.filter((f) => rel(f) !== "proc.ts" && !SPAWN_SYNC_EXCEPTIONS.has(rel(f)) && /Bun\.spawnSync\(/.test(readFileSync(f, "utf8"))).map(rel);
   expect(syncCalls).toEqual([]);
   expect(readFileSync(join(SRC, "proc.ts"), "utf8")).toContain("windowsHide: true");
   // Bun.spawn 只用于会话宿主里启动 claude（宿主在会话窗口里，有自己的控制台）
