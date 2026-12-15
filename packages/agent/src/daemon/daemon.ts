@@ -190,14 +190,18 @@ export async function startDaemon(opts: { home?: string; config?: DockConfig; co
         }
         const chRes: Array<{ channel: string; ok: boolean; reason?: string }> = [];
         for (const ch of imTargets) {
-          const pushed = channels
-            ? await channels.pushFile(reg.item.path, ch, { ...(body.sessionId ? { sessionId: body.sessionId } : {}), ...(body.note ? { note: body.note } : {}) })
-            : [{ channel: ch, ok: false, reason: "聊天通道未初始化" }];
-          chRes.push(...pushed);
+          try {
+            const pushed = channels
+              ? await channels.pushFile(reg.item.path, ch, { ...(body.sessionId ? { sessionId: body.sessionId } : {}), ...(body.note ? { note: body.note } : {}) })
+              : [{ channel: ch, ok: false, reason: "聊天通道未初始化" }];
+            chRes.push(...(pushed.length ? pushed : [{ channel: ch, ok: false, reason: "聊天通道未返回投递结果" }]));
+          } catch (e) {
+            chRes.push({ channel: ch, ok: false, reason: String((e as Error)?.message ?? e) });
+          }
         }
         results.push({
           path: reg.item.path,
-          ok: true,
+          ok: chRes.every((r) => r.ok),
           name: reg.item.name,
           size: reg.item.size,
           webAdded: true,
@@ -205,7 +209,7 @@ export async function startDaemon(opts: { home?: string; config?: DockConfig; co
         });
       }
       return {
-        ok: results.some((r) => r.ok),
+        ok: results.length > 0 && results.every((r) => r.ok),
         source,
         target,
         results,

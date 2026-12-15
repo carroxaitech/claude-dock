@@ -44,12 +44,18 @@ test("路由：session 消息转发对应宿主，缺失时 ack not_found，clos
   host.sent.length = 0;
   await reg.handleBrowserMsg("b1", { type: "session.close", v: 1, reqId: "r3", sessionId: "s1" } as BrowserMsg);
   expect(host.parsed()).toEqual([{ t: "daemon.close" }]);
-  expect(toBrowser.at(-1)!.msg).toEqual({ type: "ack", v: 1, reqId: "r3", ok: true });
+  // 关闭确认在宿主真实退出时回执
+  reg.handleHostMessage(host, { t: "host.ended", reason: "closed", exitCode: 0 });
+  reg.handleHostClose(host);
+  expect(toBrowser.some((x) => x.to === "b1" && x.msg.type === "ack" && x.msg.reqId === "r3" && x.msg.ok === true)).toBe(true);
+  // 后续 host.out 测试重新注册宿主
+  const host2 = fakeWs();
+  reg.handleHostMessage(host2, { t: "host.hello", sessionId: "s1", cwd: "C:\\proj", origin: "pc", hostPid: 12, startedAt: 1001 });
   // session.open 无启动器时 launch_failed
   await reg.handleBrowserMsg("b1", { type: "session.open", v: 1, reqId: "r4", cwd: "C:\\proj", continueLast: false } as BrowserMsg);
   expect(toBrowser.at(-1)!.msg).toMatchObject({ type: "ack", reqId: "r4", ok: false, code: "launch_failed" });
   // host.out 定向转发
-  reg.handleHostMessage(host, { t: "host.out", to: "b1", msg: { type: "state", v: 1, sessionId: "s1", state: { phase: "idle", since: 1, activeTools: 0 } } });
+  reg.handleHostMessage(host2, { t: "host.out", to: "b1", msg: { type: "state", v: 1, sessionId: "s1", state: { phase: "idle", since: 1, activeTools: 0 } } });
   expect(toBrowser.at(-1)).toEqual({ to: "b1", msg: { type: "state", v: 1, sessionId: "s1", state: { phase: "idle", since: 1, activeTools: 0 } } });
 });
 

@@ -305,11 +305,16 @@ export class HubClient {
 
   /** 带 reqId 的请求：等待匹配 ack，超时 30s。发送失败立即返回。 */
   async request(msg: BrowserMsg & { reqId: string }): Promise<AckResult> {
-    const sent = await this.send(msg);
-    if (!sent) return { ok: false, code: "invalid", message: "连接未就绪" };
     return new Promise<AckResult>((resolve) => {
       const timer = setTimeout(() => { this.waiters.delete(msg.reqId); resolve({ ok: false, code: "busy", message: "等待确认超时" }); }, 30000);
+      // 先登记再发送，本机快速回执也必须能命中。
       this.waiters.set(msg.reqId, { resolve, timer });
+      const failed = () => {
+        if (!this.waiters.delete(msg.reqId)) return;
+        clearTimeout(timer);
+        resolve({ ok: false, code: "invalid", message: "连接未就绪" });
+      };
+      void this.send(msg).then((sent) => { if (!sent) failed(); }, failed);
     });
   }
 }

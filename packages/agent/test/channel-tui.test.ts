@@ -344,7 +344,7 @@ describe("ChannelBridge 通用 TUI 斜杠命令卡片", () => {
   });
 
   test("进窗无新进展保持静默；/menu 展示快捷命令卡片；/list 显示与网页一致的会话短标题", async () => {
-    expect(TELEGRAM_BOT_COMMANDS.map((c) => c.command)).toEqual(["list", "new", "files", "get", "screen", "esc", "menu", "help"]);
+    expect(TELEGRAM_BOT_COMMANDS.map((c) => c.command)).toEqual(["list", "new", "files", "get", "screen", "esc", "menu", "close"]);
 
     const h = setup("Ready\n❯ ");
     // 更新会话带 topic（短标题）
@@ -363,7 +363,7 @@ describe("ChannelBridge 通用 TUI 斜杠命令卡片", () => {
     h.sendText("/menu");
     await Bun.sleep(40);
     expect(h.tr.sent.length).toBe(1);
-    expect((h.tr.sent[0]!.msg.buttons ?? []).flat().map((b) => b.text)).toEqual(["会话", "新建", "文件", "终端", "打断", "帮助"]);
+    expect((h.tr.sent[0]!.msg.buttons ?? []).flat().map((b) => b.text)).toEqual(["会话", "新建", "文件", "终端", "打断", "关闭"]);
 
     // 点击「会话」或发 /list：按钮显示短标题「修复飞书卡片布局（proj）」而非原始 ID
     h.clickBtn(h.tr.sent[0]!.msg, "会话", h.tr.sent[0]!.id);

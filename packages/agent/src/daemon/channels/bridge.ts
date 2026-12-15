@@ -27,6 +27,8 @@ export interface BridgeOptions {
   progressIntervalMs?: number;
   /** 飞书进入会话自动补历史的防抖间隔（默认 3000 ms） */
   catchupDebounceMs?: number;
+  /** 切换会话按需同步历史的超时时长（默认 800 ms） */
+  syncTimeoutMs?: number;
   /** 通用斜杠命令观察终端变化的轮询间隔（默认 450 ms） */
   tuiPollMs?: number;
   /** 通用斜杠命令最长等待终端稳定的时长（默认 2200 ms） */
@@ -40,13 +42,13 @@ export interface BridgeOptions {
 
 type TuiKeyAction = "up" | "down" | "left" | "right" | "tab" | "enter" | "esc" | "refresh";
 
-type QuickCmd = "list" | "new" | "files" | "screen" | "esc" | "help";
+type QuickCmd = "list" | "new" | "files" | "screen" | "esc" | "close";
 
 type ButtonAction =
   | { t: "session"; sessionId: string }
   | { t: "open"; cwd: string }
   | { t: "file"; path: string }
-  | { t: "cmd"; cmd: QuickCmd }
+  | { t: "cmd"; cmd: QuickCmd; target?: string | null }
   | { t: "tui_key"; sessionId: string; key: TuiKeyAction }
   | { t: "opt"; decisionId: string; qi: number; label: string }
   | { t: "submit"; decisionId: string }
@@ -67,9 +69,44 @@ const ACK_TEXT: Record<string, string> = {
   pc_typing: "电脑上正在输入，过几秒再发", busy: "Claude 还在启动，稍后再发", not_found: "会话不存在或已结束",
   decision_closed: "这个选择已经处理过了", bad_cwd: "目录不在常用目录里或不存在", launch_failed: "打开会话失败",
 };
-const MY_COMMANDS = new Set(["/start", "/help", "/menu", "/list", "/new", "/esc", "/stop", "/files", "/f", "/get", "/screen", "/tui"]);
+const MY_COMMANDS = new Set(["/start", "/help", "/menu", "/list", "/new", "/esc", "/stop", "/close", "/files", "/f", "/get", "/screen", "/tui"]);
 
 const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+
+export interface QARound {
+  user?: string;
+  assistant?: string;
+}
+
+/** 从会话块中提取最近 maxRounds 轮问答（按 order 排序，每轮含用户提问与最终/最新助手回复） */
+export function extractLastQARounds(blocks: Block[], maxRounds = 2): QARound[] {
+  if (maxRounds <= 0 || blocks.length === 0) return [];
+  const sorted = [...blocks].sort((a, b) => a.order - b.order || a.seq - b.seq);
+  const rounds: Array<QARound & { hasFinal?: boolean }> = [];
+  for (const b of sorted) {
+    if (b.kind === "user") {
+      const text = b.text.trim();
+      if (!text) continue;
+      rounds.push({ user: text });
+    } else if (b.kind === "assistant") {
+      const md = b.markdown.trim();
+      if (!md) continue;
+      let cur = rounds[rounds.length - 1];
+      if (!cur) {
+        cur = {};
+        rounds.push(cur);
+      }
+      if (b.final || !cur.hasFinal) {
+        cur.assistant = md;
+        if (b.final) cur.hasFinal = true;
+      }
+    }
+  }
+  return rounds
+    .filter((r) => Boolean(r.user || r.assistant))
+    .slice(-maxRounds)
+    .map(({ user, assistant }) => ({ ...(user ? { user } : {}), ...(assistant ? { assistant } : {}) }));
+}
 /** 按最大长度切分（尽量在换行处切） */
 export function chunkText(text: string, max: number): string[] {
   const out: string[] = [];
@@ -102,12 +139,16 @@ export class ChannelBridge {
   private lastFilesList: ArtifactItem[] = [];
   private sessionSource = new Map<string, SessionInputSource>();
   private missed = new Map<string, MissedEntry[]>();
+  /** 按会话缓存最近 user/assistant 块，供 TG/飞书切换会话时固定拉取最近 2 轮问答 */
+  private history = new Map<string, Map<string, Block>>();
+  /** 按需同步历史等待队列（守护进程重启后本地暂无缓存时，发 hello 等待对应会话的 blocks reset） */
+  private pendingSync = new Map<string, Array<{ resolve: (blocks: Block[]) => void; timer: ReturnType<typeof setTimeout> }>>();
   private lastPromptText = new Map<string, string>();
   private lastActivityAt = new Map<string, number>();
   private activeToolsSilent = new Map<string, { lines: Map<string, string>; toolCount: number; turnStart: number }>();
   private deferredDecisions = new Map<string, { sessionId: string; decision: Decision }>();
   private lastCatchupAt = 0;
-  private pendingReq = new Map<string, { kind: "open" | "input" | "respond" | "keys" | "snapshot" }>();
+  private pendingReq = new Map<string, { kind: "open" | "input" | "respond" | "keys" | "snapshot" | "close"; sessionId?: string; timer?: ReturnType<typeof setTimeout> }>();
   private pendingSnapshots = new Map<string, { resolve: (text: string | null) => void; timer: ReturnType<typeof setTimeout> }>();
   private activeTui = new Map<string, TuiCard>();
   private slashWatch = new Map<string, { hit: boolean }>();
@@ -152,6 +193,10 @@ export class ChannelBridge {
     for (const p of this.progress.values()) if (p.timer) clearTimeout(p.timer);
     for (const s of this.pendingSnapshots.values()) { clearTimeout(s.timer); s.resolve(null); }
     this.pendingSnapshots.clear();
+    for (const p of this.pendingReq.values()) if (p.timer) clearTimeout(p.timer);
+    this.pendingReq.clear();
+    for (const waiters of this.pendingSync.values()) for (const w of waiters) { clearTimeout(w.timer); w.resolve([]); }
+    this.pendingSync.clear();
     this.activeTui.clear();
     this.slashWatch.clear();
     this.o.transport.stop();
@@ -186,7 +231,7 @@ export class ChannelBridge {
     this.buttons.set(id, action);
     return { text: cut(text, 60), data: id };
   }
-  private req(kind: "open" | "input" | "respond" | "keys" | "snapshot"): string {
+  private req(kind: "open" | "input" | "respond" | "keys" | "snapshot" | "close"): string {
     const id = `${this.browserId}-${++this.reqSeq}`;
     this.pendingReq.set(id, { kind });
     return id;
@@ -213,6 +258,14 @@ export class ChannelBridge {
         case "session.removed": {
           const sid = msg.sessionId;
           const wasActive = this.isActiveForMe(sid);
+          const existed = this.sessions.has(sid);
+          let requested = false;
+          for (const [id, pending] of this.pendingReq) {
+            if (pending.kind !== "close" || pending.sessionId !== sid) continue;
+            if (pending.timer) clearTimeout(pending.timer);
+            this.pendingReq.delete(id);
+            requested = true;
+          }
           const t = this.title(sid);
           this.sessions.delete(sid);
           const p = this.progress.get(sid);
@@ -220,6 +273,7 @@ export class ChannelBridge {
           this.progress.delete(sid);
           this.activeToolsSilent.delete(sid);
           this.missed.delete(sid);
+          this.history.delete(sid);
           this.lastPromptText.delete(sid);
           this.lastActivityAt.delete(sid);
           this.sessionSource.delete(sid);
@@ -229,11 +283,19 @@ export class ChannelBridge {
             this.activeTui.delete(sid);
           }
           this.slashWatch.delete(sid);
+          for (const [did, c] of this.cards.entries()) {
+            if (c.sessionId !== sid) continue;
+            for (const bid of c.buttonIds) this.buttons.delete(bid);
+            this.cards.delete(did);
+          }
+          for (const [mid, s] of this.msgSession.entries()) if (s === sid) this.msgSession.delete(mid);
           for (const [did, def] of this.deferredDecisions.entries()) if (def.sessionId === sid) this.deferredDecisions.delete(did);
           if (this.current === sid) this.current = null;
-          if (wasActive) {
-            const why = msg.reason === "crashed" ? "异常退出" : msg.reason === "closed" ? "窗口已关闭" : "Claude 已退出";
-            void this.send({ text: `⏹ 会话已结束：${t}（${why}）` });
+          if (existed && (wasActive || requested)) {
+            const result = msg.reason === "crashed" ? `⚠️ 会话连接中断，未确认进程退出：${t}`
+              : requested && msg.reason === "closed" ? `⏹ 已关闭会话「${t}」。`
+              : `⏹ 会话已结束：${t}（${msg.reason === "closed" ? "窗口已关闭" : "Claude 已退出"}）`;
+            void this.send({ text: result });
           }
           break;
         }
@@ -269,10 +331,31 @@ export class ChannelBridge {
     } catch (e) { log("warn", "channel", "deliver error", { channel: this.o.transport.name, error: String(e).slice(0, 160) }); }
   }
 
+  private recordHistory(sid: string, reset: boolean, blocks: Block[]): void {
+    let map = reset ? new Map<string, Block>() : this.history.get(sid);
+    if (!map) map = new Map<string, Block>();
+    for (const b of blocks) {
+      if (b.kind !== "user" && b.kind !== "assistant") continue;
+      const prev = map.get(b.id);
+      if (!prev || b.seq >= prev.seq) map.set(b.id, b);
+    }
+    if (map.size > 60) {
+      const keep = [...map.values()].sort((a, b) => a.order - b.order || a.seq - b.seq).slice(-60);
+      map = new Map(keep.map((b) => [b.id, b]));
+    }
+    this.history.set(sid, map);
+  }
+
   private onBlocks(sid: string, reset: boolean, blocks: Block[]): void {
+    this.recordHistory(sid, reset, blocks);
     if (reset) {
       // 同步来的历史：只记下已有的最终回复，不推送
       for (const b of blocks) if (b.kind === "assistant" && b.final) this.posted.add(`${sid}:${b.id}`);
+      const waiters = this.pendingSync.get(sid);
+      if (waiters) {
+        this.pendingSync.delete(sid);
+        for (const w of waiters) { clearTimeout(w.timer); w.resolve(blocks); }
+      }
       return;
     }
     const active = this.isActiveForMe(sid);
@@ -492,12 +575,18 @@ export class ChannelBridge {
     }
     const p = this.pendingReq.get(msg.reqId);
     if (!p) return;
+    if (p.kind === "close" && msg.ok) return;
     this.pendingReq.delete(msg.reqId);
+    if (p.timer) clearTimeout(p.timer);
     if (msg.ok) {
       if (p.kind === "open" && msg.sessionId) this.activateSession(msg.sessionId);
       return;
     }
     if (p.kind === "snapshot") return;
+    if (p.kind === "close") {
+      void this.send({ text: `⚠️ 关闭失败：${msg.message ?? ACK_TEXT[msg.code ?? ""] ?? msg.code ?? "请求被拒绝"}` });
+      return;
+    }
     const why = ACK_TEXT[msg.code ?? ""] ?? msg.code ?? "未知错误";
     void this.send({ text: `⚠️ ${p.kind === "open" ? "新建会话失败" : p.kind === "respond" ? "提交选择失败" : "发送失败"}：${why}${msg.message && p.kind === "open" ? `（${cut(msg.message, 300)}）` : ""}` });
   }
@@ -538,18 +627,23 @@ export class ChannelBridge {
       return;
     }
     const cmd = text.split(/\s+/)[0]!.replace(/@\S+$/, "").toLowerCase();
+    if (e.replyTo !== undefined && (!MY_COMMANDS.has(cmd) || ["/close", "/esc", "/stop", "/screen", "/tui", "/files", "/f"].includes(cmd)) && !this.resolveTarget(e.replyTo)) {
+      await this.send({ text: "原消息所属会话已结束或无法识别，请发送 /list 重新选择。" });
+      return;
+    }
     if (MY_COMMANDS.has(cmd)) {
       if (cmd === "/start" || cmd === "/help" || cmd === "/menu") await this.sendCommandMenu();
       else if (cmd === "/list") await this.sendList();
       else if (cmd === "/new") await this.sendNew();
-      else if (cmd === "/files" || cmd === "/f") await this.sendFilesList();
+      else if (cmd === "/files" || cmd === "/f") await this.sendFilesList(e.replyTo);
       else if (cmd === "/get") await this.handleGetCommand(text.slice(text.indexOf(cmd) + cmd.length).trim());
       else if (cmd === "/screen" || cmd === "/tui") await this.handleManualScreen(e);
+      else if (cmd === "/close") await this.sendCloseSession(e);
       else await this.sendEsc(e);
       return;
     }
     // 其他文字（包括任意 Claude 原生斜杠命令与自定义 Skill）作为会话输入
-    const target = (e.replyTo && this.msgSession.get(e.replyTo)) || this.resolveCurrent();
+    const target = this.resolveTarget(e.replyTo);
     if (!target) { await this.send({ text: this.sessions.size === 0 ? "当前没有会话。发送 /new 新建一个。" : "有多个会话，请先发送 /list 选择当前会话（或回复某个会话的消息）。" }); return; }
     this.activateSession(target);
     // 用户直接在聊天端发起新一轮提问时，先补发尚未送达的旧进展再处理新输入，不得直接丢弃
@@ -601,14 +695,14 @@ export class ChannelBridge {
   }
 
   /** 将指定会话在非活跃期间错过的最近 3 轮进展补发到当前聊天端，并把活跃端切过来 */
-  private async catchupSession(sid: string, otherCandidates: string[] = []): Promise<boolean> {
+  private async catchupSession(sid: string, otherCandidates: string[] = [], opts: { skipMissed?: boolean } = {}): Promise<boolean> {
     this.activateSession(sid);
     const entries = this.missed.get(sid) ?? [];
     this.missed.delete(sid);
     for (const item of entries) this.posted.add(`${sid}:${item.id}`);
 
     let sentAny = false;
-    if (entries.length > 0) {
+    if (!opts.skipMissed && entries.length > 0) {
       const rounds: MissedEntry[][] = [];
       for (const item of entries) {
         if (item.kind === "user" || rounds.length === 0) rounds.push([item]);
@@ -671,6 +765,14 @@ export class ChannelBridge {
     }
     return sentAny;
   }
+  /** 回复消息有明确目标时禁止回退到当前会话。 */
+  private resolveTarget(replyTo?: string): string | null {
+    if (replyTo !== undefined) {
+      const sid = this.msgSession.get(replyTo);
+      return sid && this.sessions.has(sid) ? sid : null;
+    }
+    return this.resolveCurrent();
+  }
   private resolveCurrent(): string | null {
     if (this.current && this.sessions.has(this.current)) return this.current;
     if (this.sessions.size === 1) { this.current = [...this.sessions.keys()][0]!; return this.current; }
@@ -698,13 +800,14 @@ export class ChannelBridge {
       "/screen 查看并操控当前终端界面（简写 /tui）",
       "/esc    打断当前会话或退出弹窗",
       "/menu   打开快捷命令面板",
+      "/close  关闭当前会话（回复某条消息时关该会话）",
       "直接发文字/图片/文件交给当前会话；Claude 原生 / 命令（如 /model、/usage 等）直接发送即可。",
     ].join("\n");
   }
   private async sendCommandMenu(): Promise<void> {
     const buttons: ChatButton[][] = [
       [this.btn("会话", { t: "cmd", cmd: "list" }), this.btn("新建", { t: "cmd", cmd: "new" }), this.btn("文件", { t: "cmd", cmd: "files" })],
-      [this.btn("终端", { t: "cmd", cmd: "screen" }), this.btn("打断", { t: "cmd", cmd: "esc" }), this.btn("帮助", { t: "cmd", cmd: "help" })],
+      [this.btn("终端", { t: "cmd", cmd: "screen" }), this.btn("打断", { t: "cmd", cmd: "esc" }), this.btn("关闭", { t: "cmd", cmd: "close", target: this.resolveCurrent() })],
     ];
     await this.send({ text: this.helpText(), buttons });
   }
@@ -721,7 +824,7 @@ export class ChannelBridge {
   }
   private async sendEsc(e: ChatEvent): Promise<void> {
     const replyTo = e.kind === "text" ? e.replyTo : undefined;
-    const target = (replyTo && this.msgSession.get(replyTo)) || this.resolveCurrent();
+    const target = this.resolveTarget(replyTo);
     if (!target) { await this.send({ text: "没有可以打断的会话。" }); return; }
     if (this.activeTui.has(target)) {
       await this.handleTuiKey(target, "esc");
@@ -729,6 +832,36 @@ export class ChannelBridge {
     }
     void this.o.sendToDaemon(this.browserId, { type: "input.keys", v: 1, reqId: this.req("keys"), sessionId: target, keys: ["esc"] });
     await this.send({ text: `已向 ${this.title(target)} 发送 Esc。` }, target);
+  }
+
+  /** /close 或菜单关闭按钮：与网页同一条 session.close 链路；目标与 /esc 一致（回复消息所属会话优先，否则当前会话） */
+  private async sendCloseSession(e: ChatEvent): Promise<void> {
+    const replyTo = e.kind === "text" ? e.replyTo : undefined;
+    const target = this.resolveTarget(replyTo);
+    if (!target) {
+      await this.send({ text: this.sessions.size === 0 ? "当前没有会话，无需关闭。发送 /new 新建一个。" : "有多个会话，请先发送 /list 选择当前会话（或回复某个会话的消息），再发送 /close。" });
+      return;
+    }
+    if ([...this.pendingReq.values()].some((p) => p.kind === "close" && p.sessionId === target)) {
+      await this.send({ text: "该会话的关闭请求仍在处理中。" });
+      return;
+    }
+    const reqId = this.req("close");
+    const pending = this.pendingReq.get(reqId)!;
+    pending.sessionId = target;
+    pending.timer = setTimeout(() => {
+      if (!this.pendingReq.delete(reqId)) return;
+      void this.send({ text: `⚠️ 会话「${this.title(target)}」关闭结果尚未确认，请检查会话状态。` });
+    }, 15000);
+    (pending.timer as unknown as { unref?: () => void }).unref?.();
+    try {
+      await this.o.sendToDaemon(this.browserId, { type: "session.close", v: 1, reqId, sessionId: target });
+    } catch {
+      if (this.pendingReq.delete(reqId)) {
+        clearTimeout(pending.timer);
+        await this.send({ text: "⚠️ 关闭请求发送失败，请重试。" });
+      }
+    }
   }
 
   // ---------------- 通用终端 TUI 交互卡片（不硬编码任何 Claude 命令） ----------------
@@ -817,7 +950,7 @@ export class ChannelBridge {
   }
 
   private async handleManualScreen(e: Extract<ChatEvent, { kind: "text" }>): Promise<void> {
-    const target = (e.replyTo && this.msgSession.get(e.replyTo)) || this.resolveCurrent();
+    const target = this.resolveTarget(e.replyTo);
     if (!target) {
       await this.send({ text: this.sessions.size === 0 ? "当前没有会话。发送 /new 新建一个。" : "有多个会话，请先发送 /list 选择当前会话。" });
       return;
@@ -910,6 +1043,11 @@ export class ChannelBridge {
       await this.send({ text: "⚠️ 当前模式未启用文件服务，无法接收文件。" });
       return;
     }
+    const target = this.resolveTarget(e.replyTo);
+    if (e.replyTo !== undefined && !target) {
+      await this.send({ text: "原消息所属会话已结束或无法识别，未下载文件。请发送 /list 重新选择。" });
+      return;
+    }
     const maxRecv = this.o.transport.maxRecvFileBytes ?? 50 * 1024 * 1024;
     const saved: UploadedFileRef[] = [];
     for (const att of e.files) {
@@ -936,8 +1074,7 @@ export class ChannelBridge {
     }
     if (saved.length === 0) return;
 
-    const target = (e.replyTo && this.msgSession.get(e.replyTo)) || this.resolveCurrent();
-    if (!target) {
+    if (!target || !this.sessions.has(target)) {
       const list = saved.map((s) => `• ${s.path}`).join("\n");
       await this.send({ text: `📥 已保存到 PC uploads 目录：\n${list}\n\n当前没有选中的会话，发送 /new 新建或 /list 切换会话后可直接引用以上路径。` });
       return;
@@ -952,12 +1089,12 @@ export class ChannelBridge {
   }
 
   /** R12：/files 或 /f 列出当前会话（或近期全部）产出清单并附带拉取按钮 */
-  private async sendFilesList(): Promise<void> {
+  private async sendFilesList(replyTo?: string): Promise<void> {
     if (!this.o.files) { await this.send({ text: "⚠️ 文件服务未就绪。" }); return; }
-    const cur = this.resolveCurrent();
+    const cur = this.resolveTarget(replyTo);
     let list = cur ? this.o.files.listArtifacts(cur).filter((a) => a.exists) : [];
     let fromAll = false;
-    if (list.length === 0) {
+    if (list.length === 0 && replyTo === undefined) {
       list = this.o.files.listArtifacts().filter((a) => a.exists);
       fromAll = true;
     }
@@ -1034,14 +1171,54 @@ export class ChannelBridge {
     }
     return true;
   }
+  /** 按需向宿主请求一次全量历史同步（解决守护进程重启后宿主重连、或 --continue 会话本地尚未缓存历史的问题） */
+  private requestHistorySync(sid: string): Promise<Block[] | null> {
+    const ms = this.o.syncTimeoutMs ?? 800;
+    return new Promise((resolve) => {
+      const entry = {
+        resolve: (blocks: Block[]) => resolve(blocks),
+        timer: setTimeout(() => {
+          const list = this.pendingSync.get(sid);
+          if (list) {
+            const idx = list.indexOf(entry);
+            if (idx >= 0) list.splice(idx, 1);
+            if (list.length === 0) this.pendingSync.delete(sid);
+          }
+          resolve(null);
+        }, ms),
+      };
+      const list = this.pendingSync.get(sid) ?? [];
+      list.push(entry);
+      this.pendingSync.set(sid, list);
+      void this.o.sendToDaemon(this.browserId, { type: "hello", v: 1, known: {} });
+    });
+  }
+
   private async onButton(e: Extract<ChatEvent, { kind: "button" }>): Promise<void> {
     const a = this.buttons.get(e.data);
     if (!a) { await this.o.transport.ackButton(e.callbackId, "按钮已失效"); return; }
     if (a.t === "session") {
       if (!this.sessions.has(a.sessionId)) { await this.o.transport.ackButton(e.callbackId, "会话已结束"); return; }
       await this.o.transport.ackButton(e.callbackId, "已切换");
-      const caught = await this.catchupSession(a.sessionId);
-      if (!caught) await this.send({ text: `当前会话：${this.displayTitle(a.sessionId)}` }, a.sessionId);
+      await this.catchupSession(a.sessionId, [], { skipMissed: true });
+      let rounds = extractLastQARounds([...(this.history.get(a.sessionId)?.values() ?? [])], 2);
+      if (rounds.length < 2) {
+        await this.requestHistorySync(a.sessionId);
+        rounds = extractLastQARounds([...(this.history.get(a.sessionId)?.values() ?? [])], 2);
+      }
+      if (rounds.length > 0) {
+        const header = `📌 当前会话：${this.displayTitle(a.sessionId)}（最近 ${rounds.length} 轮问答）`;
+        const parts: string[] = [header];
+        for (const r of rounds) {
+          const seg: string[] = [];
+          if (r.user) seg.push(`👤 ${cut(r.user, 500)}`);
+          if (r.assistant) seg.push(`💬 ${cut(r.assistant, 1800)}`);
+          if (seg.length) parts.push(seg.join("\n\n"));
+        }
+        await this.postLong(parts.join("\n\n──────────\n\n"), a.sessionId);
+      } else {
+        await this.send({ text: `当前会话：${this.displayTitle(a.sessionId)}` }, a.sessionId);
+      }
       return;
     }
     if (a.t === "open") {
@@ -1068,6 +1245,12 @@ export class ChannelBridge {
         await this.openOrUpdateTuiCard(target, "/screen", snap, snap, true);
       } else if (a.cmd === "esc") {
         await this.sendEsc(e);
+      } else if (a.cmd === "close") {
+        if (!a.target || a.target !== this.resolveCurrent()) {
+          await this.send({ text: "原菜单没有指定当前会话或会话已切换。请发送 /list 确认后再关闭。" });
+          return;
+        }
+        await this.sendCloseSession(e);
       } else {
         await this.sendCommandMenu();
       }

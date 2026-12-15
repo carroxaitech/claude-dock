@@ -62,7 +62,7 @@ export const TELEGRAM_BOT_COMMANDS = [
   { command: "screen", description: "查看并操控终端界面" },
   { command: "esc", description: "打断会话或退出弹窗" },
   { command: "menu", description: "打开快捷命令面板" },
-  { command: "help", description: "查看命令说明" },
+  { command: "close", description: "关闭当前会话" },
 ] as const;
 
 export class TelegramTransport implements ChatTransport {

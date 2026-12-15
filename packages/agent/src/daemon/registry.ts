@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { AgentMsg, ArtifactItem, BrowserMsg, SessionSummary } from "@claudedock/shared";
+import { SessionCloseCoordinator } from "./session-close";
 import { log } from "../log";
 
 export type PushKind = "decision" | "done" | "error";
@@ -66,7 +67,11 @@ export class Registry {
   private lastSource = new Map<string, SessionInputSource>();
   private pendingOpens: Array<{ source: SessionInputSource; cwd: string; at: number }> = [];
   private opts: RegistryOptions;
-  constructor(opts: RegistryOptions) { this.opts = opts; }
+  private readonly closes: SessionCloseCoordinator;
+  constructor(opts: RegistryOptions) {
+    this.opts = opts;
+    this.closes = new SessionCloseCoordinator((to, ack) => this.opts.sendToBrowser(to, ack));
+  }
 
   private sourceFromBrowser(from: string): SessionInputSource {
     if (from === "im:feishu") return "feishu";
@@ -134,7 +139,10 @@ export class Registry {
           hostPid: Number(msg.hostPid ?? 0), startedAt: Number(msg.startedAt ?? Date.now()),
         };
         const prev = this.hosts.get(msg.sessionId);
-        if (prev) entry.summary = prev.summary;
+        if (prev) {
+          entry.summary = prev.summary;
+          if (prev.ws !== ws) this.closes.finish(msg.sessionId, "宿主已重新连接，请重新确认关闭目标");
+        }
         this.hosts.set(msg.sessionId, entry);
         this.wsSession.set(ws, msg.sessionId);
         if (!this.lastSource.has(msg.sessionId)) {
@@ -203,7 +211,7 @@ export class Registry {
         return;
       }
       if (msg.t === "host.ended") {
-        if (entry) entry.ended = { reason: String((msg as { reason?: unknown }).reason ?? "exited"), exitCode: typeof (msg as { exitCode?: unknown }).exitCode === "number" ? (msg as { exitCode: number }).exitCode : undefined };
+        if (entry && entry.ws === ws) entry.ended = { reason: String((msg as { reason?: unknown }).reason ?? "exited"), exitCode: typeof (msg as { exitCode?: unknown }).exitCode === "number" ? (msg as { exitCode: number }).exitCode : undefined };
         return;
       }
     } catch (e) { log("warn", "registry", "host message error", { error: String(e).slice(0, 120) }); }
@@ -220,9 +228,11 @@ export class Registry {
     try { this.opts.onSessionRemoved?.(sid); } catch { /* ignore */ }
     if (entry.ended) {
       const reason = entry.ended.reason === "closed" ? "closed" : "exited";
+      this.closes.finish(sid);
       void this.opts.sendToBrowser("*", { type: "session.removed", v: 1, sessionId: sid, reason });
     } else {
       void this.opts.sendToBrowser("*", { type: "session.removed", v: 1, sessionId: sid, reason: "crashed" });
+      this.closes.finish(sid, "宿主连接中断，未确认进程退出");
       // 看门狗回调（不等待，避免阻塞 close 处理；调用方内部自行延迟）
       try { void this.opts.onCrash?.(sid, entry.claudePid); } catch { /* ignore */ }
     }
@@ -258,8 +268,7 @@ export class Registry {
         return;
       }
       if (msg.type === "session.close") {
-        const ok = this.sendToHost(msg.sessionId, { t: "daemon.close" });
-        await this.opts.sendToBrowser(from, ok ? { type: "ack", v: 1, reqId: msg.reqId, ok: true } : { type: "ack", v: 1, reqId: msg.reqId, ok: false, code: "not_found" });
+        this.closes.request(msg.sessionId, from, msg.reqId, () => this.sendToHost(msg.sessionId, { t: "daemon.close" }));
         return;
       }
       // R12：文件与产物消息统一由守护进程 FileService 处理（必须在 sessionId 路由之前截获）
